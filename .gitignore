@@ -1,0 +1,33 @@
+# Python & Virtual Environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Datasets & Cached Tensors (never commit raw/processed datasets)
+data/raw/
+data/processed/
+*.npz
+!data/sample_demo/demo_ecg.npz
+*.npy
+*.dat
+*.hea
+*.atr
+
+# Large Model Checkpoints (keep assets/demo_checkpoint.pt for --demo)
+results/checkpoints/
+*.pth
+*.ckpt
+!assets/demo_checkpoint.pt
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

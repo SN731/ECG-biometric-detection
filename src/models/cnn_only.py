@@ -1,0 +1,53 @@
+"""CNN-Only baseline model: captures local beat morphology without inter-beat sequence modeling."""
+
+from __future__ import annotations
+
+from typing import Dict, Optional
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from src.models.heads import BeatConvEncoder, ClassifierHead
+
+
+class CNNOnlyClassifier(nn.Module):
+    """1D CNN applied independently to each beat, then averaged across the N beats."""
+
+    def __init__(
+        self,
+        num_classes: int,
+        cnn_channels: int = 32,
+        cnn_depth: int = 3,
+        d_model: int = 64,
+        embed_dim: int = 64,
+        dropout: float = 0.2,
+        head_type: str = "softmax",
+        arcface_scale: float = 16.0,
+        arcface_margin: float = 0.25,
+    ) -> None:
+        super().__init__()
+        self.encoder = BeatConvEncoder(
+            base_channels=cnn_channels,
+            depth=cnn_depth,
+            out_dim=d_model,
+            dropout=dropout,
+        )
+        self.embed_proj = nn.Linear(d_model, embed_dim)
+        self.head = ClassifierHead(
+            embed_dim=embed_dim,
+            num_classes=num_classes,
+            head_type=head_type,
+            scale=arcface_scale,
+            margin=arcface_margin,
+        )
+
+    def forward(
+        self, x: torch.Tensor, labels: Optional[torch.Tensor] = None
+    ) -> Dict[str, Optional[torch.Tensor]]:
+        B, N, L = x.shape
+        beat_feats = self.encoder(x.reshape(B * N, L)).reshape(B, N, -1)
+        pooled = beat_feats.mean(dim=1)
+        emb = F.normalize(self.embed_proj(pooled), p=2, dim=-1)
+        logits = self.head(emb, labels=labels)
+        return {"logits": logits, "embedding": emb, "attn_weights": None}

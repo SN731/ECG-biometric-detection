@@ -1,0 +1,57 @@
+# Default CPU-friendly configuration for BT0269 ECG Biometric Recognition
+seed: 42
+
+system:
+  num_threads: 4          # Sensible CPU thread cap for Intel i5-1235U (avoids oversubscription)
+  num_workers: 0          # Windows-safe DataLoader setting
+
+data:
+  dataset: "ecgiddb"      # Primary dataset: PhysioNet ECG-ID
+  raw_dir: "data/raw/ecgiddb"
+  processed_dir: "data/processed"
+  max_subjects: null      # null = use all available subjects
+  target_fs: 250          # Common sampling rate in Hz
+  lead_index: 0           # Lead I
+  bandpass_low: 0.5       # Hz (removes baseline wander)
+  bandpass_high: 40.0     # Hz (removes high-frequency EMG/noise)
+  notch_freq: null        # Optional: 50.0 (India/EU) or 60.0 (US), or null
+  beat_before_ms: 280.0   # Pre-R-peak window (ms) -> 70 samples @ 250 Hz
+  beat_after_ms: 440.0    # Post-R-peak window (ms) -> 110 samples @ 250 Hz (total L=180)
+  seq_len: 5              # N consecutive beats per spatio-temporal sequence
+  seq_stride: 1           # Sliding stride between sequences within a recording
+  purge_gap_beats: 2      # Gap when splitting single-recording enrollment into train/val
+  open_set_known_ratio: 0.70
+  open_set_val_unknown_ratio: 0.15
+
+model:
+  name: "cnn_transformer" # cnn_only | transformer_only | cnn_lstm | cnn_transformer
+  cnn_depth: 3            # Number of 1D conv blocks in beat encoder (2, 3, or 4)
+  cnn_channels: 32        # Base CNN channels (kept small for CPU efficiency)
+  d_model: 64             # Beat embedding / Transformer hidden dimension
+  nhead: 4                # Multi-head self-attention heads
+  num_layers: 2           # Transformer encoder layers (or LSTM layers)
+  dim_feedforward: 128    # Transformer FFN hidden dim
+  dropout: 0.2
+  embed_dim: 64           # Final L2-normalized biometric embedding dimension
+  use_pos_encoding: true  # Ablation toggle for temporal positional encoding
+  head_type: "softmax"    # "softmax" or "arcface"
+  arcface_scale: 16.0
+  arcface_margin: 0.25
+
+train:
+  batch_size: 32
+  epochs: 25
+  lr: 0.001
+  weight_decay: 0.0001
+  early_stopping_patience: 6
+  use_class_balanced_sampler: true
+  eval_every_epoch: true
+  checkpoint_dir: "results/checkpoints"
+  results_dir: "results/runs"
+
+eval:
+  drift_snr_levels: [20.0, 15.0, 10.0]
+  drift_baseline_amp: 0.35
+  drift_hr_scales: [0.9, 1.1]
+  latency_warmup: 10
+  latency_iters: 100
