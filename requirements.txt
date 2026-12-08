@@ -1,14 +1,20 @@
-# CPU-only PyTorch and scientific stack pinned for Python 3.10.11 (Windows & Linux Cloud Deploy)
+# CPU-only PyTorch and scientific stack
+# Exact pins for Python 3.10 (Windows 11); compatible prebuilt wheels for Python >=3.13 (Streamlit Cloud)
 --extra-index-url https://download.pytorch.org/whl/cpu
 
-numpy==2.2.6
-scipy==1.15.3
-scikit-learn==1.7.2
-pandas==2.3.3
-matplotlib==3.10.9
+numpy==2.2.6; python_version < "3.13"
+numpy>=2.3.0; python_version >= "3.13"
+scipy==1.15.3; python_version < "3.13"
+scipy>=1.16.0; python_version >= "3.13"
+scikit-learn==1.7.2; python_version < "3.13"
+scikit-learn>=1.7.0; python_version >= "3.13"
+pandas==2.3.3; python_version < "3.13"
+pandas>=2.3.3; python_version >= "3.13"
+matplotlib==3.10.9; python_version < "3.13"
+matplotlib>=3.10.0; python_version >= "3.13"
 PyYAML==6.0.3
 wfdb==4.3.1
 torch==2.14.0+cpu
-streamlit==1.65.0
-pytest==9.2.0
-psutil==7.2.2
+streamlit>=1.50.0
+pytest>=9.0.0
+psutil>=7.0.0
