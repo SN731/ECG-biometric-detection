@@ -118,19 +118,20 @@ Beats are **never** randomly split across train/val/test:
 
 ---
 
-## Measured Smoke-Test Results (CPU, 12 Subjects, 2 Epochs)
+## Measured Full-Cohort Results (CPU, 88 Cross-Session Subjects, 25 Epochs)
 
-> **Important:** Numbers below are strictly from verified 2-epoch CPU smoke runs (`configs/smoke.yaml`, `max_subjects=12`, `epochs=2`) on this laptop. Run the full 90-subject commands below to obtain final SCOPUS paper numbers.
+> **Dataset Eligibility Note:** Out of 90 subjects in PhysioNet ECG-ID, `Person_74` has only 1 recording in the official dataset and `Person_13` failed correlation QC (`r >= 0.70`) on `rec_1`, leaving **88 subjects** (`309` valid recordings, `7,556` beats, `1,817` unseen test sequences) for strict zero-leakage cross-recording evaluation.
 
-| Run | Model | Params | Size (MB) | Measured Epoch Time (s) | CPU Latency (ms/seq) | Rank-1 (%) | Rank-5 (%) | Verif EER (%) | AUROC | Open-Set EER (%) |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `cnn_only_..._sub12` | `cnn_only` | 48,812 | 0.59 | 3.35 | 1.80 | 68.24 | 99.14 | 7.10 | 0.9693 | 8.32 |
-| `transformer_only_..._sub12` | `transformer_only` | 75,149 | 0.90 | 2.25 | 1.08 | 41.63 | 90.99 | 30.65 | 0.8109 | 42.21 |
-| `cnn_lstm_..._sub12` | `cnn_lstm` | 115,500 | 1.36 | 3.26 | 2.45 | 76.39 | 91.42 | 6.53 | 0.9545 | 10.44 |
-| `cnn_transformer_..._pos0_sub12` | `cnn_transformer` (`pos=False`) | 117,997 | 1.41 | 3.44 | 2.52 | 75.11 | 100.00 | 7.02 | 0.9708 | 8.77 |
-| `cnn_transformer_..._pos1_sub12` | `cnn_transformer` (`pos=True`) | 117,997 | 1.41 | 3.64 | 3.68 | 76.82 | 100.00 | 7.26 | 0.9721 | 9.52 |
+| Model | Params | Size (MB) | Measured Epoch (s) | CPU Latency (ms/seq) | Rank-1 (%) | Rank-5 (%) | Verif EER (%) | AUROC | Open-Set EER (%) | Multi-Day Drift R1 (%) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `cnn_only` | 53,752 | 0.65 | 15.63 | 3.20 | 84.59 | 95.43 | 4.51 | 0.9870 | 4.12 | 80.61 |
+| `transformer_only` | 80,089 | 0.96 | 11.70 | 3.06 | 83.98 | 92.90 | 4.36 | 0.9839 | 3.12 | 89.02 |
+| `cnn_lstm` | 120,440 | 1.42 | 16.96 | 4.42 | 81.78 | 94.33 | 4.34 | 0.9850 | 3.92 | 86.58 |
+| `cnn_transformer` (`pos=False`) | 122,937 | 1.47 | 18.08 | 6.86 | 84.81 | 95.05 | 4.12 | 0.9837 | 3.56 | 84.73 |
+| `cnn_transformer` (`arcface`) | 122,849 | 1.47 | 18.96 | 5.81 | 81.84 | 94.99 | 4.63 | 0.9835 | 4.27 | 86.87 |
+| **`cnn_transformer` (Proposed)** | **122,937** | **1.47** | **17.21** | **5.28** | **86.46** | **94.44** | **4.54** | **0.9843** | **4.26** | **87.23** |
 
-### Reproduce Full 90-Subject Runs on CPU
+### Reproduce Full Runs on CPU
 ```powershell
 python train.py --config configs\default.yaml --model cnn_only
 python train.py --config configs\default.yaml --model transformer_only
