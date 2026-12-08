@@ -81,7 +81,8 @@ class QualityControlConfig(BaseModel):
 
     enabled: bool = True
     min_template_corr: float = Field(0.8, ge=0.0, le=1.0)
-    max_abs_zscore: float = Field(6.0, gt=0.0)
+    template_corr_window_frac: tuple[float, float] = (0.125, 0.70)
+    max_abs_zscore: float = Field(12.0, gt=0.0)
     rr_min_ms: float = Field(300.0, gt=0.0)
     rr_max_ms: float = Field(2000.0, gt=0.0)
     flatline_std_min: float = Field(1e-5, ge=0.0)
@@ -91,6 +92,9 @@ class QualityControlConfig(BaseModel):
     def _validate_rr_bounds(self) -> QualityControlConfig:
         if self.rr_min_ms >= self.rr_max_ms:
             raise ValueError("rr_min_ms must be strictly less than rr_max_ms")
+        lo, hi = self.template_corr_window_frac
+        if not (0.0 <= lo < hi <= 1.0):
+            raise ValueError("template_corr_window_frac must satisfy 0 <= lo < hi <= 1")
         return self
 
 

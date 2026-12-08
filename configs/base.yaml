@@ -33,7 +33,8 @@ preprocessing:
 quality_control:
   enabled: true
   min_template_corr: 0.8
-  max_abs_zscore: 6.0
+  template_corr_window_frac: [0.125, 0.70]
+  max_abs_zscore: 12.0
   rr_min_ms: 300.0
   rr_max_ms: 2000.0
   flatline_std_min: 1.0e-5
