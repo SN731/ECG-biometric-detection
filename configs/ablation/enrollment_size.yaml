@@ -1,0 +1,4 @@
+# Ablation: Sensitivity to enrollment size (number of beats enrolled per subject)
+ablation:
+  name: enrollment_size
+  num_beats: [1, 5, 10, 30]

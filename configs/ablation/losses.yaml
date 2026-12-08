@@ -1,0 +1,8 @@
+# Ablation: Loss function comparison
+ablation:
+  name: losses
+  sweep:
+    - training: { loss: ce, sampler: standard }
+    - training: { loss: triplet, sampler: pk }
+    - training: { loss: arcface, sampler: standard }
+    - training: { loss: ce_triplet, sampler: pk }

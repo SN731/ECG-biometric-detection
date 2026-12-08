@@ -1,0 +1,16 @@
+# Hybrid CNN-Transformer model using the identical 1D Conv stem as CNN-only
+model:
+  arch: hybrid
+  conv_channels: [32, 64, 128]
+  conv_kernels: [7, 5, 3]
+  pool_size: 2
+  dropout: 0.2
+  embedding_dim: 128
+  l2_normalize: true
+  d_model: 128
+  nhead: 4
+  num_layers: 2
+  dim_feedforward: 256
+  pos_encoding: sinusoidal
+  pooling: attn
+  pre_ln: true

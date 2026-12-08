@@ -1,0 +1,12 @@
+# Parameter-matched CNN variant: auto-tunes channel width to match hybrid within +-5%
+model:
+  arch: cnn_param_matched
+  conv_channels: [48, 96, 192, 256]
+  conv_kernels: [7, 5, 3, 3]
+  pool_size: 2
+  dropout: 0.2
+  embedding_dim: 128
+  l2_normalize: true
+  target_params: 300000    # Auto-resolved at runtime against hybrid reference if auto_match_params=true
+  auto_match_params: true
+  param_match_tolerance: 0.05

@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ecgbio"
+version = "0.1.0"
+description = "Controlled evaluation of CNN vs CNN-Transformer models for ECG biometric recognition across closed-set, cross-session, verification, and open-set protocols."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "SN731" }]
+dependencies = [
+    "numpy>=1.26.0",
+    "scipy>=1.12.0",
+    "scikit-learn>=1.4.0",
+    "pandas>=2.2.0",
+    "wfdb>=4.1.0",
+    "neurokit2>=0.2.7",
+    "matplotlib>=3.8.0",
+    "seaborn>=0.13.0",
+    "pydantic>=2.6.0",
+    "pyyaml>=6.0.1",
+    "tensorboard>=2.16.0",
+    "onnx>=1.16.0",
+    "onnxruntime>=1.17.0",
+    "tqdm>=4.66.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=5.0.0",
+    "ruff>=0.4.0",
+    "black>=24.4.0",
+    "mypy>=1.10.0",
+    "types-PyYAML>=6.0.12",
+    "pre-commit>=3.7.0",
+]
+wandb = ["wandb>=0.17.0"]
+
+[tool.setuptools.packages.find]
+include = ["ecgbio*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+exclude = ["notebooks", "data", ".venv", "frontend"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+[tool.mypy]
+python_version = "3.11"
+plugins = ["pydantic.mypy"]
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+check_untyped_defs = true
+ignore_missing_imports = true
+exclude = ["notebooks", "tests", "frontend"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"

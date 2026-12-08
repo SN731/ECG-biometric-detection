@@ -1,0 +1,7 @@
+# Ablation: Positional encoding type in Hybrid CNN-Transformer
+ablation:
+  name: pos_encoding
+  sweep:
+    - model: { arch: hybrid, pos_encoding: sinusoidal }
+    - model: { arch: hybrid, pos_encoding: learned }
+    - model: { arch: hybrid, pos_encoding: none }

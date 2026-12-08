@@ -1,0 +1,10 @@
+# CNN-only baseline sharing the exact same 1D Conv stem as Hybrid
+model:
+  arch: cnn
+  conv_channels: [32, 64, 128]
+  conv_kernels: [7, 5, 3]
+  pool_size: 2
+  dropout: 0.2
+  embedding_dim: 128
+  l2_normalize: true
+  auto_match_params: false

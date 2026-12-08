@@ -1,0 +1,6 @@
+# Ablation: Training-only signal augmentation on vs off
+ablation:
+  name: augmentation
+  sweep:
+    - augmentation: { enabled: false }
+    - augmentation: { enabled: true }

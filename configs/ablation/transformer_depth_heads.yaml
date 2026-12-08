@@ -1,0 +1,9 @@
+# Ablation: Transformer encoder depth (num_layers) and attention heads (nhead)
+ablation:
+  name: transformer_depth_heads
+  sweep:
+    - model: { arch: hybrid, num_layers: 1, nhead: 4 }
+    - model: { arch: hybrid, num_layers: 2, nhead: 4 }
+    - model: { arch: hybrid, num_layers: 4, nhead: 4 }
+    - model: { arch: hybrid, num_layers: 2, nhead: 2 }
+    - model: { arch: hybrid, num_layers: 2, nhead: 8 }

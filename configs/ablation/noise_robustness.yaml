@@ -1,0 +1,5 @@
+# Ablation: Noise robustness across SNR dB levels and baseline wander amplitudes
+ablation:
+  name: noise_robustness
+  snr_db_levels: [20, 15, 10, 5, 0]
+  baseline_wander_amps: [0.0, 0.1, 0.25, 0.5]

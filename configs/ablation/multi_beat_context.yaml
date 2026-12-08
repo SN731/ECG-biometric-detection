@@ -1,0 +1,7 @@
+# Ablation: Single-beat vs multi-beat context window (N consecutive beats)
+ablation:
+  name: multi_beat_context
+  sweep:
+    - data: { multi_beat_context: 1 }
+    - data: { multi_beat_context: 3 }
+    - data: { multi_beat_context: 5 }

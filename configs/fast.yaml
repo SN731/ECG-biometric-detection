@@ -1,0 +1,15 @@
+# Fast CI / CPU smoke-test overrides
+project:
+  fast_mode: true
+  device: cpu
+
+training:
+  epochs: 3
+  early_stopping_patience: 2
+  pk_p: 4
+  pk_k: 2
+
+evaluation:
+  seeds: [42, 43]
+  k_folds: 2
+  bootstrap_resamples: 100

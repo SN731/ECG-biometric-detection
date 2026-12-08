@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use this software or benchmark results, please cite it as below."
+title: "ECG Biometric Recognition Using CNN-Transformer Models: A Cross-Session and Open-Set Evaluation Study"
+type: software
+authors:
+  - alias: SN731
+repository-code: "https://github.com/SN731/ECG-biometric-detection"
+license: MIT
+keywords:
+  - ecg-biometrics
+  - biometric-recognition
+  - cnn-transformer
+  - cross-session-evaluation
+  - open-set-recognition
+  - onnx

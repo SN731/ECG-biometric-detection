@@ -1,0 +1,10 @@
+# Ablation: Band-pass filter and Quality Control on vs off
+ablation:
+  name: preprocessing_qc
+  sweep:
+    - preprocessing: { bandpass_enabled: false }
+      quality_control: { enabled: false }
+    - preprocessing: { bandpass_enabled: true }
+      quality_control: { enabled: false }
+    - preprocessing: { bandpass_enabled: true }
+      quality_control: { enabled: true }
