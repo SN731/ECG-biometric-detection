@@ -17,7 +17,6 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 from torch.utils.data import Dataset, WeightedRandomSampler
-import wfdb
 
 from src.preprocess import preprocess_recording
 
@@ -120,6 +119,8 @@ def build_or_load_cache(cfg: Dict[str, Any], force_rebuild: bool = False) -> Tup
     total_kept = 0
 
     for sub in subject_names:
+        import wfdb
+
         rec_paths = sorted(by_subject[sub], key=lambda p: _natural_sort_key(p.stem))
         # Sort by parsed calendar date when available, preserving natural recording order
         parsed_records = []
