@@ -29,3 +29,28 @@ If **any** of criteria (1)–(4) is not met, the outcome will be reported explic
 - **Fixed Open-Set Partitions:** Open-set evaluation uses 5 fixed subject-disjoint splits committed under `experiments/splits/open_set_k{0..4}.json` across 3 seeds (`42, 43, 44`), reporting partition SD and seed SD separately.
 - **Continuous Authentication Isolation:** Threshold is calibrated strictly on `rec_1` (or validation slice), and continuous stream evaluation runs strictly on `rec_2+` across `>= 3` seed checkpoints (`mean ± SD`).
 - **Cluster Bootstrap & Multiple Comparisons:** Subject-level cluster bootstrap (resampling subjects with replacement, `B = 1000`) computes 95% CIs; Holm-Bonferroni correction adjusts `p`-values across all pairwise comparisons.
+
+---
+
+## 3. Dated Addendum (2026-12-09 — Committed Before Phase B Sweeps)
+
+This addendum locks the tuning/evaluation separation, primary statistical family, and continuous-authentication reporting rules prior to any Phase B hyperparameter sweep or model selection:
+
+1. **Primary Holm Family vs. Exploratory Comparisons:**
+   - **Primary Holm Family ($m = 2$):** `{Hybrid CNN–Transformer vs. Parameter-Matched CNN on Rank-1 (ECG-ID), Hybrid CNN–Transformer vs. Parameter-Matched CNN on EER (ECG-ID)}`. Holm-Bonferroni correction applies strictly across these 2 pre-registered primary tests (`p_holm < 0.05` required on both).
+   - **Exploratory Comparisons:** All other pairwise contrasts (e.g., vs. CNN-Only, CNN-LSTM, Transformer-Only, open-set folds, PTB secondary dataset, $N$-beat / augmentation ablations) are explicitly labeled **Exploratory** in all tables.
+
+2. **Strict 20 / 68 Tuning vs. Final Evaluation Cohort Split (`experiments/splits/tuning_cohort.json`):**
+   - A fixed, seeded (`seed = 42`) **Tuning Cohort** of **20 ECG-ID subjects** (all with $\ge 2$ valid recordings) is held out exclusively for hyperparameter search. All tuning trials train on those 20 subjects' `rec_0` and evaluate solely on their later recordings (`rec_1+`).
+   - The remaining **68 ECG-ID subjects** form the **Final Evaluation Cohort** and are **never touched** during tuning or model selection.
+   - Once each architecture's winning configuration is frozen from the 20-subject tuning cohort, all models are trained and evaluated across **5 seeds (`42, 43, 44, 45, 46`)** on the **68-subject final cohort**.
+   - Earlier 88-subject Phase A numbers are explicitly marked as superseded by the leak-free 68-subject final evaluation cohort once Phase B/D completes.
+   - **PTB Healthy Controls (`ptbdb`):** Evaluated using the ECG-ID-selected configurations **without re-tuning on PTB**.
+
+3. **Equal-Budget Random Search & Selection Metric:**
+   - Every architecture (`cnn_only`, `cnn_param_matched`, `cnn_lstm`, `transformer_only`, `cnn_transformer`) receives **exactly 20 random-search trials** over the **same shared hyperparameter space** (`lr`, `weight_decay`, `dropout`, `batch_size`, `epochs`, `loss`, `augmentation on/off`) plus an **architecture-specific search space** of equal size/effort.
+   - **Locked Selection Metric:** $\text{Score} = \text{Rank-1 (\%)} - \text{EER (\%)}$ on the 20-subject tuning cohort's `rec_1+` recordings. Every trial is logged to `results/sweeps/*.jsonl`.
+
+4. **Continuous Authentication Reporting (`n = 41`):**
+   - Continuous authentication (`rec_0` enroll $\to$ `rec_1` threshold calibration $\to$ `rec_2+` test across $\ge 3$ seed checkpoints) reports **subject-level cluster bootstrap 95% CIs** in addition to seed `mean ± SD`, explicitly stating **`n = 41`** multi-visit subjects.
+
