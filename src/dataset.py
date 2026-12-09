@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -228,18 +228,101 @@ def beats_to_sequences(
     return np.stack(seqs, axis=0).astype(np.float32)
 
 
-class ECGSequenceDataset(Dataset):
-    """PyTorch Dataset returning (sequence [N, L], label_id) in float32."""
+def load_cohort_subjects(cohort_json_path: str | Path, cohort_split: str) -> List[str]:
+    """Load disjoint tuning (20) or final (68) subjects from cohort JSON."""
+    data = json.loads(Path(cohort_json_path).read_text(encoding="utf-8"))
+    tuning = list(data.get("tuning_subjects", []))
+    final = list(data.get("final_subjects", []))
+    overlap = set(tuning) & set(final)
+    if overlap:
+        raise AssertionError(
+            f"Cohort leakage detected in {cohort_json_path}: overlapping subjects {sorted(overlap)}"
+        )
+    split_key = cohort_split.strip().lower()
+    if split_key == "tuning":
+        return tuning
+    if split_key == "final":
+        return final
+    raise ValueError(f"Unknown cohort_split '{cohort_split}'; expected 'tuning' or 'final'.")
 
-    def __init__(self, X: np.ndarray, y: np.ndarray, meta: Optional[List[Dict[str, Any]]] = None):
-        self.X = torch.from_numpy(np.asarray(X, dtype=np.float32))
+
+def augment_ecg_sequence(
+    seq: np.ndarray,
+    rng: np.random.Generator,
+    snr_range_db: Tuple[float, float] = (10.0, 30.0),
+    hr_warp_range: Tuple[float, float] = (0.90, 1.10),
+    amp_scale_range: Tuple[float, float] = (0.85, 1.15),
+    wander_amp_range: Tuple[float, float] = (0.05, 0.35),
+) -> np.ndarray:
+    """Apply identical training-time perturbations to a sequence `(N, L)` for ALL models:
+    1) +-10% time/heart-rate warp
+    2) sinusoidal baseline wander
+    3) additive Gaussian noise (SNR 10-30 dB)
+    4) amplitude scaling + per-beat z-score normalization
+    """
+    out = np.asarray(seq, dtype=np.float32).copy()
+    N, L = out.shape
+
+    # 1. +/-10% heart-rate / time warp
+    hr_scale = float(rng.uniform(hr_warp_range[0], hr_warp_range[1]))
+    if abs(hr_scale - 1.0) > 1e-4:
+        x_orig = np.linspace(-1.0, 1.0, L)
+        x_new = x_orig * hr_scale
+        for n in range(N):
+            out[n] = np.interp(x_new, x_orig, out[n], left=out[n, 0], right=out[n, -1])
+
+    # 2. Amplitude scaling
+    gain = float(rng.uniform(amp_scale_range[0], amp_scale_range[1]))
+    out *= gain
+
+    # 3. Sinusoidal baseline wander
+    t = np.linspace(0.0, 1.0, L, dtype=np.float32)
+    w_amp = float(rng.uniform(wander_amp_range[0], wander_amp_range[1]))
+    w_freq = float(rng.uniform(0.2, 0.8))
+    w_phase = float(rng.uniform(0.0, 2.0 * np.pi))
+    wander = w_amp * np.sin(2.0 * np.pi * w_freq * t + w_phase)
+    out += wander[None, :]
+
+    # 4. Additive Gaussian noise (SNR 10-30 dB)
+    snr_db = float(rng.uniform(snr_range_db[0], snr_range_db[1]))
+    sig_power = float(np.mean(out**2)) + 1e-8
+    noise_std = float(np.sqrt(sig_power / (10.0 ** (snr_db / 10.0))))
+    noise = rng.normal(0.0, noise_std, size=out.shape).astype(np.float32)
+    out += noise
+
+    # Per-beat z-score re-normalization (matches preprocessing output contract)
+    mean = np.mean(out, axis=-1, keepdims=True)
+    std = np.std(out, axis=-1, keepdims=True) + 1e-6
+    return ((out - mean) / std).astype(np.float32)
+
+
+class ECGSequenceDataset(Dataset):
+    """PyTorch Dataset returning (sequence [N, L], label_id) in float32 with optional augmentation."""
+
+    def __init__(
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+        meta: Optional[List[Dict[str, Any]]] = None,
+        augment: bool = False,
+        aug_prob: float = 0.85,
+        aug_seed: int = 42,
+    ):
+        self.X_np = np.asarray(X, dtype=np.float32)
+        self.X = torch.from_numpy(self.X_np)
         self.y = torch.from_numpy(np.asarray(y, dtype=np.int64))
         self.meta = meta or [{} for _ in range(len(self.y))]
+        self.augment = bool(augment)
+        self.aug_prob = float(aug_prob)
+        self._rng = np.random.default_rng(aug_seed)
 
     def __len__(self) -> int:
         return int(self.y.shape[0])
 
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        if self.augment and float(self._rng.random()) < self.aug_prob:
+            aug_seq = augment_ecg_sequence(self.X_np[idx], self._rng)
+            return torch.from_numpy(aug_seq), self.y[idx]
         return self.X[idx], self.y[idx]
 
 
@@ -293,30 +376,41 @@ def build_session_splits(
     seed: int = 42,
     protocol: str = "cross_session",
     open_set_split_path: Optional[str | Path] = None,
+    include_subjects: Optional[Sequence[str]] = None,
+    enroll_recs: int = 1,
 ) -> Dict[str, Any]:
-    """Construct strictly leak-free Closed-Set, Cross-Session, or Subject-Disjoint Open-Set splits.
+    """Construct strictly leak-free Closed-Set, Cross-Session, Dual-Enroll (Secondary), or Open-Set splits.
 
     Protocols:
       - `closed_set`: Multi-recording split (train=recs[:-2], val=recs[-2], test=recs[-1];
         for 2-rec subjects, train/val split rec_0 temporally and test=rec_1).
-        Probe ONLY uses the strictly unseen test recording `recs[-1]` (zero train/val overlap!).
-      - `cross_session` (default): Train & val come strictly from `recs[0]` split temporally
-        `[train | purge | val]`; enroll=`recs[0]`; ALL later recordings `recs[1:]` are 100%
-        unseen and form `test` & `probe` (for unbiased verification EER & multi-day drift).
-      - `open_set`: Disjoint subject split (known / val_unknown / test_unknown). Training &
-        validation see ONLY `known_subjects`' `recs[0]`. Unknown subjects are NEVER trained on!
-        If `open_set_split_path` is provided, loads fixed partition JSON.
+      - `cross_session` (default, primary): Enrol & train/val strictly on `recs[:enroll_recs]`
+        (when enroll_recs=1: `rec_0` split `[train | purge | val]`, ALL `recs[1:]` unseen;
+        secondary `enroll_recs=2` / `cross_session_2rec`: requires >=3 recordings, enrols on
+        `rec_0 + rec_1`, trains/vals strictly from `recs[:2]`, tests strictly on unseen `recs[2:]`).
+      - `open_set`: Disjoint subject split (known / val_unknown / test_unknown).
     """
     protocol = protocol.lower()
+    if protocol == "cross_session_2rec":
+        protocol = "cross_session"
+        enroll_recs = 2
     if protocol not in ("closed_set", "cross_session", "open_set"):
-        raise ValueError(f"Unsupported protocol '{protocol}'; choose closed_set, cross_session, or open_set.")
+        raise ValueError(
+            f"Unsupported protocol '{protocol}'; choose closed_set, cross_session, cross_session_2rec, or open_set."
+        )
 
     by_sub: Dict[str, List[RecordingItem]] = {}
+    allowed_set = set(include_subjects) if include_subjects is not None else None
     for it in items:
+        if allowed_set is not None and it.subject not in allowed_set:
+            continue
         by_sub.setdefault(it.subject, []).append(it)
 
-    eligible_subs = sorted([s for s, recs in by_sub.items() if len(recs) >= 2], key=_natural_sort_key)
-    if len(eligible_subs) < 3:
+    min_recs_req = 3 if (protocol == "cross_session" and int(enroll_recs) >= 2) else 2
+    eligible_subs = sorted(
+        [s for s, recs in by_sub.items() if len(recs) >= min_recs_req], key=_natural_sort_key
+    )
+    if len(eligible_subs) < 3 and min_recs_req == 2:
         eligible_subs = sorted(by_sub.keys(), key=_natural_sort_key)
 
     open_set_fold: Optional[int] = None
@@ -364,19 +458,57 @@ def build_session_splits(
         recs = sorted(by_sub[sub], key=lambda r: r.rec_order)
         first_date = recs[0].date_str
 
-        # Enrollment sequences strictly from Session 1 (recs[0])
-        e_seqs = beats_to_sequences(recs[0].beats, seq_len=seq_len, stride=seq_stride)
-        if e_seqs.shape[0] > 0:
-            enroll_X.append(e_seqs)
-            enroll_y.append(np.full(e_seqs.shape[0], sid, dtype=np.int64))
-            enroll_meta.extend(
-                [
-                    {"subject": sub, "rec": recs[0].rec_name, "rec_gap": 0, "day_gap": 0}
-                    for _ in range(e_seqs.shape[0])
-                ]
-            )
+        # Enrollment sequences strictly from Session 1 (or Sessions 1+2 for secondary enroll_recs=2)
+        enr_slice = recs[: max(1, int(enroll_recs))] if protocol == "cross_session" else recs[:1]
+        for e_idx, e_rec in enumerate(enr_slice):
+            e_seqs = beats_to_sequences(e_rec.beats, seq_len=seq_len, stride=seq_stride)
+            if e_seqs.shape[0] > 0:
+                enroll_X.append(e_seqs)
+                enroll_y.append(np.full(e_seqs.shape[0], sid, dtype=np.int64))
+                enroll_meta.extend(
+                    [
+                        {
+                            "subject": sub,
+                            "rec": e_rec.rec_name,
+                            "rec_gap": e_idx,
+                            "day_gap": _day_gap(first_date, e_rec.date_str),
+                        }
+                        for _ in range(e_seqs.shape[0])
+                    ]
+                )
 
-        if protocol == "closed_set" and len(recs) >= 3:
+        if protocol == "cross_session" and int(enroll_recs) >= 2 and len(recs) >= 3:
+            # Secondary dual-recording enrollment protocol: train on rec_0 + head of rec_1,
+            # val on tail of rec_1 after purge gap, test & probe strictly on unseen rec_2+.
+            s0 = beats_to_sequences(recs[0].beats, seq_len=seq_len, stride=seq_stride)
+            if s0.shape[0] > 0:
+                train_X.append(s0)
+                train_y.append(np.full(s0.shape[0], sid, dtype=np.int64))
+                train_meta.extend([{"subject": sub, "rec": recs[0].rec_name}] * s0.shape[0])
+            tr1, va1 = _temporal_split_rec0(recs[1], seq_len, seq_stride, purge_gap_beats)
+            if tr1.shape[0] > 0:
+                train_X.append(tr1)
+                train_y.append(np.full(tr1.shape[0], sid, dtype=np.int64))
+                train_meta.extend([{"subject": sub, "rec": recs[1].rec_name}] * tr1.shape[0])
+            if va1.shape[0] > 0:
+                val_X.append(va1)
+                val_y.append(np.full(va1.shape[0], sid, dtype=np.int64))
+                val_meta.extend([{"subject": sub, "rec": recs[1].rec_name}] * va1.shape[0])
+
+            for r_idx in range(2, len(recs)):
+                p_rec = recs[r_idx]
+                p_seqs = beats_to_sequences(p_rec.beats, seq_len=seq_len, stride=seq_stride)
+                if p_seqs.shape[0] > 0:
+                    d_gap = _day_gap(first_date, p_rec.date_str)
+                    meta_row = {"subject": sub, "rec": p_rec.rec_name, "rec_gap": r_idx, "day_gap": d_gap}
+                    probe_X.append(p_seqs)
+                    probe_y.append(np.full(p_seqs.shape[0], sid, dtype=np.int64))
+                    probe_meta.extend([meta_row] * p_seqs.shape[0])
+                    test_X.append(p_seqs)
+                    test_y.append(np.full(p_seqs.shape[0], sid, dtype=np.int64))
+                    test_meta.extend([meta_row] * p_seqs.shape[0])
+
+        elif protocol == "closed_set" and len(recs) >= 3:
             # Multi-recording train/val, strictly unseen last recording for BOTH test and probe
             for rec in recs[:-2]:
                 seqs = beats_to_sequences(rec.beats, seq_len=seq_len, stride=seq_stride)
@@ -455,6 +587,7 @@ def build_session_splits(
 
     return {
         "protocol": protocol,
+        "enroll_recs": int(enroll_recs),
         "num_classes": len(train_subs),
         "sub_to_id": sub_to_id,
         "id_to_sub": id_to_sub,

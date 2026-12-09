@@ -140,3 +140,35 @@ class ClassifierHead(nn.Module):
         one_hot = F.one_hot(labels.long(), num_classes=cosine.size(1)).to(cosine.dtype)
         logits = cosine * (1.0 - one_hot) + target_logits * one_hot
         return logits * self.scale
+
+
+def batch_hard_triplet_loss(
+    embeddings: torch.Tensor,
+    labels: torch.Tensor,
+    margin: float = 0.3,
+) -> torch.Tensor:
+    """Batch-hard cosine triplet loss on L2-normalized biometric embeddings `(B, D)`."""
+    if embeddings.size(0) < 2:
+        return embeddings.sum() * 0.0
+    sim = torch.matmul(embeddings, embeddings.t())
+    dist = torch.clamp(1.0 - sim, min=0.0, max=2.0)
+
+    lbl = labels.unsqueeze(1)
+    same = lbl == lbl.t()
+    eye = torch.eye(embeddings.size(0), dtype=torch.bool, device=embeddings.device)
+    pos_mask = same & (~eye)
+    neg_mask = ~same
+
+    # Mask invalid positives with -1 and invalid negatives with +inf
+    pos_dists = dist.masked_fill(~pos_mask, -1.0)
+    hardest_pos, _ = pos_dists.max(dim=1)
+    has_pos = pos_mask.any(dim=1)
+
+    neg_dists = dist.masked_fill(~neg_mask, 10.0)
+    hardest_neg, _ = neg_dists.min(dim=1)
+    has_neg = neg_mask.any(dim=1)
+
+    valid = has_pos & has_neg
+    if not torch.any(valid):
+        return embeddings.sum() * 0.0
+    return F.relu(hardest_pos[valid] - hardest_neg[valid] + float(margin)).mean()

@@ -165,8 +165,9 @@ def predict_dataset(
     X: np.ndarray,
     y: np.ndarray,
     batch_size: int = 64,
+    device: Optional[torch.device] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray]]:
-    """Run CPU inference on `(X, y)` and return logits, embeddings, labels, sample attention."""
+    """Run inference on `(X, y)` and return logits, embeddings, labels, sample attention."""
     if X.shape[0] == 0:
         return (
             np.empty((0, 1), dtype=np.float32),
@@ -175,13 +176,14 @@ def predict_dataset(
             None,
         )
     model.eval()
+    dev = device or next(model.parameters()).device
     ds = ECGSequenceDataset(X, y)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=0)
 
     all_logits, all_embs, all_labels = [], [], []
     sample_attn = None
     for xb, yb in loader:
-        out = model(xb)
+        out = model(xb.to(dev))
         all_logits.append(out["logits"].cpu().numpy())
         all_embs.append(out["embedding"].cpu().numpy())
         all_labels.append(yb.cpu().numpy())
@@ -203,16 +205,22 @@ def measure_cpu_latency(
     beat_len: int,
     warmup: int = 10,
     iters: int = 100,
-) -> Dict[str, float]:
-    """Measure real single-sequence inference latency on this laptop's CPU."""
+    device: Optional[torch.device] = None,
+) -> Dict[str, Any]:
+    """Measure real single-sequence inference latency on the target device."""
     model.eval()
-    dummy = torch.randn(1, seq_len, beat_len, dtype=torch.float32)
+    dev = device or next(model.parameters()).device
+    dummy = torch.randn(1, seq_len, beat_len, dtype=torch.float32, device=dev)
     for _ in range(warmup):
         _ = model(dummy)
+    if dev.type == "cuda":
+        torch.cuda.synchronize(dev)
 
     t0 = time.perf_counter()
     for _ in range(iters):
         _ = model(dummy)
+    if dev.type == "cuda":
+        torch.cuda.synchronize(dev)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     ms_per_seq = elapsed_ms / max(1, iters)
     return {
@@ -220,6 +228,7 @@ def measure_cpu_latency(
         "ms_per_beat": float(ms_per_seq / max(1, seq_len)),
         "seq_len": int(seq_len),
         "iters": int(iters),
+        "device": str(dev),
     }
 
 
@@ -560,6 +569,7 @@ def evaluate_full_run(
 
     results = {
         "protocol": protocol,
+        "enroll_recs": int(splits.get("enroll_recs", 1)),
         "dataset": cfg["data"]["dataset"],
         "seed": int(cfg["seed"]),
         "model_name": cfg["model"]["name"],

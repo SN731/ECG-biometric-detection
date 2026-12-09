@@ -21,6 +21,10 @@ data/processed/
 
 # Large Model Checkpoints (keep assets/demo_checkpoint.pt for --demo)
 results/checkpoints/
+results/checkpoints_tuned/
+results/sweeps/_checkpoints/
+results/sweeps/_runs/
+results/sweeps_smoke/
 results/smoke_runs/
 results/legacy_runs/
 *.pth

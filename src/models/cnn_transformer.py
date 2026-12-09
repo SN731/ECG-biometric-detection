@@ -56,6 +56,7 @@ class CNNTransformerClassifier(nn.Module):
         num_classes: int,
         cnn_channels: int = 32,
         cnn_depth: int = 3,
+        max_channels: int = 128,
         d_model: int = 64,
         nhead: int = 4,
         num_layers: int = 2,
@@ -63,17 +64,20 @@ class CNNTransformerClassifier(nn.Module):
         embed_dim: int = 64,
         dropout: float = 0.2,
         use_pos_encoding: bool = True,
+        pooling_type: str = "mean_attn",
         head_type: str = "softmax",
         arcface_scale: float = 16.0,
         arcface_margin: float = 0.25,
     ) -> None:
         super().__init__()
         self.use_pos_encoding = bool(use_pos_encoding)
+        self.pooling_type = str(pooling_type).lower()
         self.encoder = BeatConvEncoder(
             base_channels=cnn_channels,
             depth=cnn_depth,
             out_dim=d_model,
             dropout=dropout,
+            max_channels=max_channels,
         )
         self.pos_enc = SinusoidalPositionalEncoding(d_model, max_len=128)
         self.layers = nn.ModuleList(
@@ -104,7 +108,12 @@ class CNNTransformerClassifier(nn.Module):
         # Residual fusion preserves fine-grained CNN beat morphology while adding temporal context
         h = self.norm(h_cnn + h)
         attn_pooled, beat_weights = self.pool(h)
-        pooled = 0.5 * h.mean(dim=1) + 0.5 * attn_pooled
+        if self.pooling_type == "mean":
+            pooled = h.mean(dim=1)
+        elif self.pooling_type == "attn":
+            pooled = attn_pooled
+        else:
+            pooled = 0.5 * h.mean(dim=1) + 0.5 * attn_pooled
         emb = F.normalize(self.embed_proj(pooled), p=2, dim=-1)
         logits = self.head(emb, labels=labels)
         return {

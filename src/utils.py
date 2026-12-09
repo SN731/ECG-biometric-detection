@@ -17,6 +17,20 @@ def set_seed(seed: int = 42) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def resolve_device(device: str = "cpu") -> torch.device:
+    """Resolve PyTorch execution device (`cpu`, `cuda`, or `auto`)."""
+    req = str(device).strip().lower()
+    if req == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if req.startswith("cuda"):
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA requested (--device cuda) but CUDA is unavailable.")
+        return torch.device(req)
+    return torch.device("cpu")
 
 
 def configure_cpu(num_threads: int = 4) -> int:
@@ -76,9 +90,10 @@ def load_checkpoint(
     model: torch.nn.Module,
     optimizer: Optional[torch.optim.Optimizer] = None,
     scheduler: Optional[Any] = None,
+    map_location: str | torch.device = "cpu",
 ) -> Dict[str, Any]:
-    """Restore model and optional optimizer/scheduler state from a CPU checkpoint."""
-    ckpt = torch.load(str(path), map_location="cpu", weights_only=False)
+    """Restore model and optional optimizer/scheduler state from a checkpoint."""
+    ckpt = torch.load(str(path), map_location=map_location, weights_only=False)
     model.load_state_dict(ckpt["model_state_dict"])
     if optimizer is not None and ckpt.get("optimizer_state_dict") is not None:
         optimizer.load_state_dict(ckpt["optimizer_state_dict"])
