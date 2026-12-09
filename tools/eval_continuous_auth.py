@@ -31,6 +31,7 @@ from src.dataset import _natural_sort_key, beats_to_sequences
 from src.evaluate import compute_eer_roc_det
 from src.models import build_model
 from src.preprocess import preprocess_recording
+from src.stats import subject_cluster_bootstrap_ci
 from src.utils import configure_cpu
 
 
@@ -160,16 +161,17 @@ def evaluate_single_checkpoint(
 
     alpha_outputs: Dict[float, Dict[str, Any]] = {}
     for alpha in alphas:
-        gen_auth_rates: List[float] = []
-        gen_false_lock_rates: List[float] = []
-        time_to_flag_list: List[float] = []
-        time_to_lock_list: List[float] = []
-        post_takeover_accept_rates: List[float] = []
+        gen_auth_by_sub: Dict[str, float] = {}
+        gen_false_lock_by_sub: Dict[str, float] = {}
+        time_to_flag_by_sub: Dict[str, float] = {}
+        time_to_lock_by_sub: Dict[str, float] = {}
+        post_accept_by_sub: Dict[str, float] = {}
         n_flagged = 0
         n_locked = 0
         n_trials = 0
 
         for i, item in enumerate(subjects_data):
+            sub_name = item["subject"]
             intruder = subjects_data[(i + len(subjects_data) // 2) % len(subjects_data)]
             auth = ContinuousAuthenticator(
                 model=model,
@@ -186,7 +188,7 @@ def evaluate_single_checkpoint(
                 id_to_sub=id_to_sub,
             )
             try:
-                auth.enroll(item["enroll_sig"], orig_fs=item["fs"], subject_name=item["subject"])
+                auth.enroll(item["enroll_sig"], orig_fs=item["fs"], subject_name=sub_name)
                 gen_stream = np.concatenate(item["test_sigs"], axis=0)
                 imp_stream = intruder["test_sigs"][0]
 
@@ -196,8 +198,8 @@ def evaluate_single_checkpoint(
                 tl = gen_res["timeline"]
                 if not tl:
                     continue
-                gen_auth_rates.append(float(np.mean([d.state == "Authenticated" for d in tl]) * 100.0))
-                gen_false_lock_rates.append(float(np.mean([d.state == "Locked" for d in tl]) * 100.0))
+                gen_auth_by_sub[sub_name] = float(np.mean([d.state == "Authenticated" for d in tl]) * 100.0)
+                gen_false_lock_by_sub[sub_name] = float(np.mean([d.state == "Locked" for d in tl]) * 100.0)
 
                 # Genuine rec_2+ -> Intruder rec_2+ takeover
                 takeover_res = auth.simulate_intruder_takeover(
@@ -210,35 +212,44 @@ def evaluate_single_checkpoint(
                 n_trials += 1
                 if takeover_res["time_to_flag_sec"] is not None:
                     n_flagged += 1
-                    time_to_flag_list.append(float(takeover_res["time_to_flag_sec"]))
+                    time_to_flag_by_sub[sub_name] = float(takeover_res["time_to_flag_sec"])
                 if takeover_res["time_to_lock_sec"] is not None:
                     n_locked += 1
-                    time_to_lock_list.append(float(takeover_res["time_to_lock_sec"]))
+                    time_to_lock_by_sub[sub_name] = float(takeover_res["time_to_lock_sec"])
 
                 post = [d for d in takeover_res["timeline"] if d.time_sec > takeover_res["switch_sec"]]
                 if post:
-                    post_takeover_accept_rates.append(
-                        float(np.mean([d.state == "Authenticated" for d in post]) * 100.0)
+                    post_accept_by_sub[sub_name] = float(
+                        np.mean([d.state == "Authenticated" for d in post]) * 100.0
                     )
             except Exception:
                 continue
+
+        gen_auth_vals = list(gen_auth_by_sub.values())
+        gen_lock_vals = list(gen_false_lock_by_sub.values())
+        ttf_vals = list(time_to_flag_by_sub.values())
+        ttl_vals = list(time_to_lock_by_sub.values())
+        post_vals = list(post_accept_by_sub.values())
 
         alpha_outputs[float(alpha)] = {
             "seed": seed_val,
             "checkpoint": str(ckpt_path),
             "calibrated_threshold_rec1": calibrated_thr,
             "n_subjects_evaluated": n_trials,
-            "genuine_authenticated_percent": float(np.mean(gen_auth_rates)) if gen_auth_rates else None,
-            "genuine_false_lock_percent": (
-                float(np.mean(gen_false_lock_rates)) if gen_false_lock_rates else None
-            ),
+            "genuine_authenticated_percent": float(np.mean(gen_auth_vals)) if gen_auth_vals else None,
+            "genuine_false_lock_percent": float(np.mean(gen_lock_vals)) if gen_lock_vals else None,
             "intruder_flag_rate_percent": float(100.0 * n_flagged / max(1, n_trials)),
             "intruder_lock_rate_percent": float(100.0 * n_locked / max(1, n_trials)),
-            "time_to_flag_mean_sec": float(np.mean(time_to_flag_list)) if time_to_flag_list else None,
-            "time_to_lock_mean_sec": float(np.mean(time_to_lock_list)) if time_to_lock_list else None,
-            "post_takeover_false_accept_percent": (
-                float(np.mean(post_takeover_accept_rates)) if post_takeover_accept_rates else None
-            ),
+            "time_to_flag_mean_sec": float(np.mean(ttf_vals)) if ttf_vals else None,
+            "time_to_lock_mean_sec": float(np.mean(ttl_vals)) if ttl_vals else None,
+            "post_takeover_false_accept_percent": float(np.mean(post_vals)) if post_vals else None,
+            "by_subject": {
+                "genuine_auth": gen_auth_by_sub,
+                "false_lock": gen_false_lock_by_sub,
+                "time_to_flag": time_to_flag_by_sub,
+                "time_to_lock": time_to_lock_by_sub,
+                "post_accept": post_accept_by_sub,
+            },
         }
     return {"seed": seed_val, "threshold_rec1": calibrated_thr, "by_alpha": alpha_outputs}
 
@@ -280,10 +291,19 @@ def main() -> None:
         per_seed_runs.append(res)
         print(f"  seed={res['seed']} | rec_1 calibrated threshold={res['threshold_rec1']:.4f}")
 
-    # Aggregate across seeds (mean +/- SD)
+    def _pool_subject_ci(seed_rows: List[Dict[str, Any]], metric_key: str) -> Dict[str, Any]:
+        pooled: Dict[str, List[float]] = {}
+        for sr in seed_rows:
+            for s, v in sr.get("by_subject", {}).get(metric_key, {}).items():
+                pooled.setdefault(s, []).append(float(v))
+        sub_means = {s: float(np.mean(vs)) for s, vs in pooled.items()}
+        return subject_cluster_bootstrap_ci(sub_means, n_boot=1000, seed=42)
+
+    # Aggregate across seeds (mean +/- SD) AND subject-level cluster bootstrap 95% CIs
     aggregated_results = []
     for alpha in args.alphas:
         seed_rows = [r["by_alpha"][float(alpha)] for r in per_seed_runs]
+        compact_seed_rows = [{k: v for k, v in sr.items() if k != "by_subject"} for sr in seed_rows]
         agg = {
             "ema_alpha": float(alpha),
             "n_seeds": len(seed_rows),
@@ -294,9 +314,11 @@ def main() -> None:
             "genuine_authenticated_percent": _summary_stats(
                 [sr["genuine_authenticated_percent"] for sr in seed_rows]
             ),
+            "genuine_authenticated_subject_95ci": _pool_subject_ci(seed_rows, "genuine_auth"),
             "genuine_false_lock_percent": _summary_stats(
                 [sr["genuine_false_lock_percent"] for sr in seed_rows]
             ),
+            "genuine_false_lock_subject_95ci": _pool_subject_ci(seed_rows, "false_lock"),
             "intruder_flag_rate_percent": _summary_stats(
                 [sr["intruder_flag_rate_percent"] for sr in seed_rows]
             ),
@@ -304,11 +326,13 @@ def main() -> None:
                 [sr["intruder_lock_rate_percent"] for sr in seed_rows]
             ),
             "time_to_flag_sec": _summary_stats([sr["time_to_flag_mean_sec"] for sr in seed_rows]),
+            "time_to_flag_subject_95ci": _pool_subject_ci(seed_rows, "time_to_flag"),
             "time_to_lock_sec": _summary_stats([sr["time_to_lock_mean_sec"] for sr in seed_rows]),
+            "time_to_lock_subject_95ci": _pool_subject_ci(seed_rows, "time_to_lock"),
             "post_takeover_false_accept_percent": _summary_stats(
                 [sr["post_takeover_false_accept_percent"] for sr in seed_rows]
             ),
-            "per_seed": seed_rows,
+            "per_seed": compact_seed_rows,
         }
         aggregated_results.append(agg)
         print(

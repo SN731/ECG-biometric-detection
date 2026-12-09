@@ -215,8 +215,7 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
             by_seed_lookup[key][seed] = r
 
     ms_raw_rows = []
-    raw_p_r1_vs_matched: List[float | None] = []
-    raw_p_eer_vs_matched: List[float | None] = []
+    primary_p_entries: List[tuple[int, str, float | None]] = []
 
     for key, rlist in sorted(grouped.items()):
         ds, proto, mname, head, pos, seq_n = key
@@ -250,8 +249,17 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
                 [ref_map[s]["verification"]["eer_percent"] for s in common],
             )["t_p"]
 
-        raw_p_r1_vs_matched.append(p_r1)
-        raw_p_eer_vs_matched.append(p_eer)
+        is_primary = (
+            ds == "ecgiddb"
+            and proto == "cross_session"
+            and mname == "cnn_transformer"
+            and head == "softmax"
+            and pos is True
+        )
+        row_idx = len(ms_raw_rows)
+        if is_primary:
+            primary_p_entries.append((row_idx, "r1", p_r1))
+            primary_p_entries.append((row_idx, "eer", p_eer))
 
         ms_raw_rows.append(
             {
@@ -265,18 +273,33 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
                 "Verif EER (%) Mean±SD": _mean_sd_str(eer_vals),
                 "Multi-Day R1 (%)": _mean_sd_str(md_vals),
                 "Open-Set EER (%)": _mean_sd_str(os_vals),
+                "is_primary": is_primary,
                 "raw_p_r1": p_r1,
                 "raw_p_eer": p_eer,
             }
         )
 
-    holm_r1 = holm_bonferroni(raw_p_r1_vs_matched)
-    holm_eer = holm_bonferroni(raw_p_eer_vs_matched)
+    # Primary Holm family = {hybrid vs param_matched on Rank-1, hybrid vs param_matched on EER} (m=2)
+    holm_primary_vals = holm_bonferroni([e[2] for e in primary_p_entries])
+    primary_adj_map = {(e[0], e[1]): adj for e, adj in zip(primary_p_entries, holm_primary_vals)}
+
     ms_rows = []
-    for row, adj_r1, adj_eer in zip(ms_raw_rows, holm_r1, holm_eer):
-        row_out = {k: v for k, v in row.items() if k not in ("raw_p_r1", "raw_p_eer")}
-        row_out["p_holm(R1 vs matched)"] = _fmt(adj_r1, 4)
-        row_out["p_holm(EER vs matched)"] = _fmt(adj_eer, 4)
+    for idx, row in enumerate(ms_raw_rows):
+        is_prim = row["is_primary"]
+        raw_r1, raw_eer = row["raw_p_r1"], row["raw_p_eer"]
+        row_out = {k: v for k, v in row.items() if k not in ("is_primary", "raw_p_r1", "raw_p_eer")}
+        if is_prim:
+            row_out["Comparison Scope"] = "Primary (Holm m=2)"
+            row_out["R1 vs matched p"] = f"p_holm={_fmt(primary_adj_map.get((idx, 'r1')), 4)}"
+            row_out["EER vs matched p"] = f"p_holm={_fmt(primary_adj_map.get((idx, 'eer')), 4)}"
+        else:
+            row_out["Comparison Scope"] = (
+                "Reference" if "cnn_param_matched" in row["Model"] else "Exploratory"
+            )
+            row_out["R1 vs matched p"] = f"Exploratory p={_fmt(raw_r1, 4)}" if raw_r1 is not None else "N/A"
+            row_out["EER vs matched p"] = (
+                f"Exploratory p={_fmt(raw_eer, 4)}" if raw_eer is not None else "N/A"
+            )
         ms_rows.append(row_out)
 
     # Multi-sequence score fusion table (k = 1, 3, 5, 10)
@@ -368,25 +391,41 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
         for blk in ca_data.get("results", []):
             thr_blk = blk.get("calibrated_threshold_rec1", {})
             thr_val = thr_blk.get("mean") if isinstance(thr_blk, dict) else blk.get("threshold")
+            ga_ci = blk.get("genuine_authenticated_subject_95ci", {})
+            fl_ci = blk.get("genuine_false_lock_subject_95ci", {})
+            ttl_ci = blk.get("time_to_lock_subject_95ci", {})
             ca_rows.append(
                 {
                     "EMA Alpha": blk["ema_alpha"],
                     "Seeds": blk.get("n_seeds", 1),
                     "Rec1 Threshold": _fmt(thr_val, 3),
-                    "Subjects (rec_2+)": blk["n_subjects_evaluated"],
+                    "Subjects (n)": f"n={blk['n_subjects_evaluated']}",
                     "Genuine Auth (%)": f"{_fmt(blk['genuine_authenticated_percent']['mean'])} ± {_fmt(blk['genuine_authenticated_percent']['std'])}",
-                    "Genuine False Lock (%)": f"{_fmt(blk['genuine_false_lock_percent']['mean'])} ± {_fmt(blk['genuine_false_lock_percent']['std'])}",
+                    "Gen Auth Subj 95% CI": (
+                        f"[{_fmt(ga_ci.get('ci_low'))}, {_fmt(ga_ci.get('ci_high'))}]"
+                        if ga_ci.get("ci_low") is not None
+                        else "N/A"
+                    ),
+                    "False Lock (%)": f"{_fmt(blk['genuine_false_lock_percent']['mean'])} ± {_fmt(blk['genuine_false_lock_percent']['std'])}",
+                    "False Lock Subj 95% CI": (
+                        f"[{_fmt(fl_ci.get('ci_low'))}, {_fmt(fl_ci.get('ci_high'))}]"
+                        if fl_ci.get("ci_low") is not None
+                        else "N/A"
+                    ),
                     "Intruder Lock Rate (%)": f"{_fmt(blk['intruder_lock_rate_percent']['mean'])} ± {_fmt(blk['intruder_lock_rate_percent']['std'])}",
-                    "Time-to-Flag (s)": f"{_fmt(blk['time_to_flag_sec']['mean'])} ± {_fmt(blk['time_to_flag_sec']['std'])}",
                     "Time-to-Lock (s)": f"{_fmt(blk['time_to_lock_sec']['mean'])} ± {_fmt(blk['time_to_lock_sec']['std'])}",
-                    "Post-Takeover Accept (%)": f"{_fmt(blk['post_takeover_false_accept_percent']['mean'])} ± {_fmt(blk['post_takeover_false_accept_percent']['std'])}",
+                    "TTL Subj 95% CI": (
+                        f"[{_fmt(ttl_ci.get('ci_low'))}, {_fmt(ttl_ci.get('ci_high'))}]"
+                        if ttl_ci.get("ci_low") is not None
+                        else "N/A"
+                    ),
                 }
             )
         save_df_csv_md(
             pd.DataFrame(ca_rows),
             tables_dir / "continuous_auth_benchmark.csv",
             tables_dir / "continuous_auth_benchmark.md",
-            "Continuous Authentication (rec_0 enroll, rec_1 cal, rec_2+ test across seeds)",
+            "Continuous Authentication (n=41 multi-visit subjects; rec_0 enroll, rec_1 cal, rec_2+ test)",
         )
 
 
