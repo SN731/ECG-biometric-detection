@@ -47,7 +47,9 @@ def _make_dummy_items(n_subs: int = 10, recs_per_sub: int = 4) -> list[Recording
 @pytest.mark.parametrize("protocol", ["closed_set", "cross_session", "open_set"])
 def test_zero_recording_overlap_across_protocols(protocol: str) -> None:
     items = _make_dummy_items(n_subs=10, recs_per_sub=4)
-    splits = build_session_splits(items, seq_len=5, seq_stride=1, purge_gap_beats=2, seed=42, protocol=protocol)
+    splits = build_session_splits(
+        items, seq_len=5, seq_stride=1, purge_gap_beats=2, seed=42, protocol=protocol
+    )
 
     _, _, tr_meta = splits["train"]
     _, _, va_meta = splits["val"]

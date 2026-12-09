@@ -15,6 +15,7 @@ from sklearn.metrics import f1_score, roc_auc_score, roc_curve
 from torch.utils.data import DataLoader
 
 from src.dataset import ECGSequenceDataset, apply_simulated_drift
+from src.stats import subject_cluster_bootstrap_ci, weighted_subject_cluster_bootstrap_ci
 from src.utils import count_parameters
 
 
@@ -48,7 +49,11 @@ def compute_eer_roc_det(
             d0, d1 = diff[i0], diff[i0 + 1]
             alpha = abs(d0) / (abs(d0) + abs(d1) + 1e-12)
             eer = float(fpr[i0] + alpha * (fpr[i0 + 1] - fpr[i0]))
-            t0 = thresholds[i0] if np.isfinite(thresholds[i0]) else thresholds[min(i0 + 1, len(thresholds) - 1)]
+            t0 = (
+                thresholds[i0]
+                if np.isfinite(thresholds[i0])
+                else thresholds[min(i0 + 1, len(thresholds) - 1)]
+            )
             t1 = thresholds[i0 + 1] if np.isfinite(thresholds[i0 + 1]) else t0
             eer_thresh = float(t0 + alpha * (t1 - t0))
         else:
@@ -101,7 +106,14 @@ def compute_identification_metrics(
     """Compute Rank-1, Rank-5, Macro-F1, per-subject accuracy, and confusion summary."""
     n = int(labels.shape[0])
     if n == 0:
-        return {"rank1_acc": 0.0, "rank1_percent": 0.0, "rank5_acc": 0.0, "rank5_percent": 0.0, "macro_f1": 0.0, "n_samples": 0}
+        return {
+            "rank1_acc": 0.0,
+            "rank1_percent": 0.0,
+            "rank5_acc": 0.0,
+            "rank5_percent": 0.0,
+            "macro_f1": 0.0,
+            "n_samples": 0,
+        }
 
     preds = np.argmax(logits, axis=1)
     rank1 = float(np.mean(preds == labels))
@@ -112,11 +124,15 @@ def compute_identification_metrics(
     macro_f1 = float(f1_score(labels, preds, average="macro", zero_division=0))
 
     per_subject: Dict[str, float] = {}
+    per_subject_counts: Dict[str, List[int]] = {}
     confusion_pairs: Dict[str, int] = {}
     for cls_id in np.unique(labels):
         mask = labels == cls_id
         name = id_to_sub.get(int(cls_id), str(cls_id)) if id_to_sub else str(cls_id)
-        per_subject[name] = float(np.mean(preds[mask] == cls_id))
+        n_cls = int(np.sum(mask))
+        n_corr = int(np.sum(preds[mask] == cls_id))
+        per_subject[name] = float(n_corr / max(1, n_cls))
+        per_subject_counts[name] = [n_corr, n_cls]
         wrong = preds[mask][preds[mask] != cls_id]
         for w in wrong:
             w_name = id_to_sub.get(int(w), str(w)) if id_to_sub else str(w)
@@ -133,6 +149,7 @@ def compute_identification_metrics(
         "rank5_percent": rank5 * 100.0,
         "macro_f1": macro_f1,
         "per_subject_acc": per_subject,
+        "per_subject_counts": per_subject_counts,
         "per_subject_summary": {
             "min": float(min(sub_vals)) if sub_vals else 0.0,
             "median": float(np.median(sub_vals)) if sub_vals else 0.0,
@@ -151,7 +168,12 @@ def predict_dataset(
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray]]:
     """Run CPU inference on `(X, y)` and return logits, embeddings, labels, sample attention."""
     if X.shape[0] == 0:
-        return np.empty((0, 1), dtype=np.float32), np.empty((0, 1), dtype=np.float32), np.empty((0,), dtype=np.int64), None
+        return (
+            np.empty((0, 1), dtype=np.float32),
+            np.empty((0, 1), dtype=np.float32),
+            np.empty((0,), dtype=np.int64),
+            None,
+        )
     model.eval()
     ds = ECGSequenceDataset(X, y)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=0)
@@ -245,6 +267,97 @@ def compute_verification_scores(
     return np.asarray(genuine, dtype=np.float32), np.asarray(impostor, dtype=np.float32)
 
 
+def compute_fused_verification_eer(
+    templates: Dict[int, np.ndarray],
+    probe_embs: np.ndarray,
+    probe_labels: np.ndarray,
+    probe_meta: List[Dict[str, Any]],
+    k_values: Tuple[int, ...] = (1, 3, 5, 10),
+) -> Dict[str, Any]:
+    """Compute EER when averaging cosine similarity scores over k consecutive sequences.
+
+    Sequences are grouped by (subject_id, recording_name) so fusion never crosses
+    recording or subject boundaries.
+    """
+    if not templates or probe_embs.shape[0] == 0:
+        return {}
+
+    t_ids = sorted(templates.keys())
+    t_mat = np.stack([templates[k] for k in t_ids], axis=0)
+    id_to_col = {sid: idx for idx, sid in enumerate(t_ids)}
+    raw_sims = probe_embs @ t_mat.T  # (N_probe, K_enrolled)
+
+    # Group chronological indices by (label, recording)
+    rec_groups: Dict[Tuple[int, str], List[int]] = {}
+    for idx in range(len(probe_labels)):
+        rec_name = str(probe_meta[idx].get("rec", "rec")) if idx < len(probe_meta) else "rec"
+        rec_groups.setdefault((int(probe_labels[idx]), rec_name), []).append(idx)
+
+    fusion_results: Dict[str, Any] = {}
+    for k in k_values:
+        gen_scores: List[float] = []
+        imp_scores: List[float] = []
+        for (lbl, _), indices in rec_groups.items():
+            col = id_to_col.get(lbl)
+            if col is None:
+                continue
+            mat = raw_sims[indices]  # (M, K_enrolled)
+            other_cols = [c for c in range(len(t_ids)) if c != col]
+            if mat.shape[0] <= k:
+                avg_row = np.mean(mat, axis=0)
+                gen_scores.append(float(avg_row[col]))
+                if other_cols:
+                    imp_scores.extend(avg_row[other_cols].tolist())
+            else:
+                for start in range(0, mat.shape[0] - k + 1):
+                    avg_row = np.mean(mat[start : start + k], axis=0)
+                    gen_scores.append(float(avg_row[col]))
+                    if other_cols:
+                        imp_scores.extend(avg_row[other_cols].tolist())
+
+        if gen_scores and imp_scores:
+            m = compute_eer_roc_det(np.asarray(gen_scores), np.asarray(imp_scores))
+            fusion_results[f"k{k}"] = {
+                "k": int(k),
+                "eer_percent": m["eer_percent"],
+                "auroc": m["auroc"],
+                "n_genuine": m["n_genuine"],
+                "n_impostor": m["n_impostor"],
+            }
+    return fusion_results
+
+
+def compute_per_subject_verification_ci(
+    templates: Dict[int, np.ndarray],
+    probe_embs: np.ndarray,
+    probe_labels: np.ndarray,
+    id_to_sub: Dict[int, str],
+) -> Dict[str, Any]:
+    """Compute per-subject genuine verification score and subject-level cluster bootstrap CI."""
+    if not templates or probe_embs.shape[0] == 0:
+        return {"n_subjects": 0, "mean": None, "ci_low": None, "ci_high": None}
+    t_ids = sorted(templates.keys())
+    t_mat = np.stack([templates[k] for k in t_ids], axis=0)
+    id_to_col = {sid: idx for idx, sid in enumerate(t_ids)}
+    sims = probe_embs @ t_mat.T
+
+    sub_eer: Dict[str, float] = {}
+    for sid in np.unique(probe_labels):
+        col = id_to_col.get(int(sid))
+        if col is None:
+            continue
+        mask = probe_labels == sid
+        gen_s = sims[mask, col]
+        other_cols = [c for c in range(len(t_ids)) if c != col]
+        if not other_cols or gen_s.size == 0:
+            continue
+        imp_s = sims[mask][:, other_cols].ravel()
+        sub_name = id_to_sub.get(int(sid), str(sid))
+        sub_eer[sub_name] = compute_eer_roc_det(gen_s, imp_s)["eer_percent"]
+
+    return subject_cluster_bootstrap_ci(sub_eer, n_boot=1000, seed=42)
+
+
 def _evaluate_open_set_disjoint(
     model: nn.Module,
     templates: Dict[int, np.ndarray],
@@ -295,7 +408,9 @@ def _evaluate_open_set_disjoint(
 
     # Open-set F1 (known accepted as known=1, unknown rejected as unknown=0)
     y_bin_true = np.concatenate([np.ones(known_max_sim.size), np.zeros(test_unk_max_sim.size)])
-    y_bin_pred = np.concatenate([known_max_sim >= cal_threshold, test_unk_max_sim >= cal_threshold]).astype(int)
+    y_bin_pred = np.concatenate([known_max_sim >= cal_threshold, test_unk_max_sim >= cal_threshold]).astype(
+        int
+    )
     os_f1 = float(f1_score(y_bin_true, y_bin_pred, zero_division=0))
 
     eer_block.update(
@@ -336,20 +451,32 @@ def evaluate_full_run(
     # 1. Closed-set identification on strictly held-out test recordings
     test_logits, test_embs, test_labels, sample_attn = predict_dataset(model, X_test, y_test, batch_size)
     closed_set_metrics = compute_identification_metrics(test_logits, test_labels, id_to_sub)
+    if closed_set_metrics.get("per_subject_counts"):
+        counts_map = {k: (int(v[0]), int(v[1])) for k, v in closed_set_metrics["per_subject_counts"].items()}
+        closed_set_metrics["cluster_bootstrap_95ci"] = weighted_subject_cluster_bootstrap_ci(
+            counts_map, n_boot=1000, seed=42
+        )
 
-    # 2. Leak-free enrollment vs unseen probe verification
+    # 2. Leak-free enrollment vs unseen probe verification + multi-sequence score fusion
     _, enr_embs, enr_labels, _ = predict_dataset(model, X_enr, y_enr, batch_size)
     prb_logits, prb_embs, prb_labels, _ = predict_dataset(model, X_prb, y_prb, batch_size)
     all_templates = build_subject_templates(enr_embs, enr_labels)
 
     gen_all, imp_all = compute_verification_scores(all_templates, prb_embs, prb_labels)
     verif_metrics = compute_eer_roc_det(gen_all, imp_all)
+    verif_metrics["score_fusion"] = compute_fused_verification_eer(
+        all_templates, prb_embs, prb_labels, prb_meta, k_values=(1, 3, 5, 10)
+    )
+    verif_metrics["subject_eer_cluster_bootstrap_95ci"] = compute_per_subject_verification_ci(
+        all_templates, prb_embs, prb_labels, id_to_sub
+    )
 
     # 3. Open-set evaluation (valid & strictly subject-disjoint when protocol == "open_set")
     if protocol == "open_set":
         open_set_metrics = _evaluate_open_set_disjoint(
             model, all_templates, X_val, y_val, prb_embs, prb_labels, splits, batch_size
         )
+        open_set_metrics["fold"] = splits["open_set"].get("fold")
     else:
         open_set_metrics = {
             "subject_disjoint": False,
@@ -418,7 +545,11 @@ def evaluate_full_run(
 
     # 6. Model footprint & CPU latency
     params = count_parameters(model)
-    ckpt_mb = float(checkpoint_path.stat().st_size / (1024 * 1024)) if checkpoint_path and checkpoint_path.exists() else None
+    ckpt_mb = (
+        float(checkpoint_path.stat().st_size / (1024 * 1024))
+        if checkpoint_path and checkpoint_path.exists()
+        else None
+    )
     latency = measure_cpu_latency(
         model,
         seq_len=seq_len,
@@ -447,7 +578,11 @@ def evaluate_full_run(
         },
     }
 
-    test_preds = np.argmax(test_logits, axis=1).astype(np.int64) if test_logits.size else np.empty((0,), dtype=np.int64)
+    test_preds = (
+        np.argmax(test_logits, axis=1).astype(np.int64)
+        if test_logits.size
+        else np.empty((0,), dtype=np.int64)
+    )
     viz_artifacts = {
         "test_embeddings": test_embs.astype(np.float32),
         "test_labels": test_labels.astype(np.int64),

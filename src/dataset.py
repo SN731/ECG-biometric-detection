@@ -16,6 +16,7 @@ CRITICAL SPLIT HYGIENE (Zero Data Leakage):
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -56,7 +57,9 @@ class RecordingItem:
     beats: np.ndarray  # float32 (N_beats, L)
 
 
-def build_or_load_cache(cfg: Dict[str, Any], force_rebuild: bool = False) -> Tuple[List[RecordingItem], Dict[str, Any]]:
+def build_or_load_cache(
+    cfg: Dict[str, Any], force_rebuild: bool = False
+) -> Tuple[List[RecordingItem], Dict[str, Any]]:
     """Preprocess raw WFDB records once and cache float32 beats to .npz."""
     dcfg = cfg["data"]
     raw_dir = Path(dcfg["raw_dir"])
@@ -289,6 +292,7 @@ def build_session_splits(
     open_set_val_unknown_ratio: float = 0.15,
     seed: int = 42,
     protocol: str = "cross_session",
+    open_set_split_path: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Construct strictly leak-free Closed-Set, Cross-Session, or Subject-Disjoint Open-Set splits.
 
@@ -301,6 +305,7 @@ def build_session_splits(
         unseen and form `test` & `probe` (for unbiased verification EER & multi-day drift).
       - `open_set`: Disjoint subject split (known / val_unknown / test_unknown). Training &
         validation see ONLY `known_subjects`' `recs[0]`. Unknown subjects are NEVER trained on!
+        If `open_set_split_path` is provided, loads fixed partition JSON.
     """
     protocol = protocol.lower()
     if protocol not in ("closed_set", "cross_session", "open_set"):
@@ -314,19 +319,34 @@ def build_session_splits(
     if len(eligible_subs) < 3:
         eligible_subs = sorted(by_sub.keys(), key=_natural_sort_key)
 
-    # Subject-disjoint open-set partition (deterministic by seed)
-    rng = np.random.default_rng(seed)
-    shuffled_subs = list(eligible_subs)
-    rng.shuffle(shuffled_subs)
-    n_sub = len(shuffled_subs)
-    n_known = max(2, int(round(open_set_known_ratio * n_sub)))
-    n_val_unk = max(1, int(round(open_set_val_unknown_ratio * n_sub)))
-    if n_known + n_val_unk >= n_sub:
-        n_known = max(1, n_sub - 2)
-        n_val_unk = 1
-    known_subs = sorted(shuffled_subs[:n_known], key=_natural_sort_key)
-    val_unk_subs = sorted(shuffled_subs[n_known : n_known + n_val_unk], key=_natural_sort_key)
-    test_unk_subs = sorted(shuffled_subs[n_known + n_val_unk :], key=_natural_sort_key)
+    open_set_fold: Optional[int] = None
+    if open_set_split_path is not None:
+        split_data = json.loads(Path(open_set_split_path).read_text(encoding="utf-8"))
+        eligible_set = set(eligible_subs)
+        known_subs = sorted(
+            [s for s in split_data["known_subjects"] if s in eligible_set], key=_natural_sort_key
+        )
+        val_unk_subs = sorted(
+            [s for s in split_data["val_unknown_subjects"] if s in eligible_set], key=_natural_sort_key
+        )
+        test_unk_subs = sorted(
+            [s for s in split_data["test_unknown_subjects"] if s in eligible_set], key=_natural_sort_key
+        )
+        open_set_fold = split_data.get("fold")
+    else:
+        # Subject-disjoint open-set partition (deterministic by seed)
+        rng = np.random.default_rng(seed)
+        shuffled_subs = list(eligible_subs)
+        rng.shuffle(shuffled_subs)
+        n_sub = len(shuffled_subs)
+        n_known = max(2, int(round(open_set_known_ratio * n_sub)))
+        n_val_unk = max(1, int(round(open_set_val_unknown_ratio * n_sub)))
+        if n_known + n_val_unk >= n_sub:
+            n_known = max(1, n_sub - 2)
+            n_val_unk = 1
+        known_subs = sorted(shuffled_subs[:n_known], key=_natural_sort_key)
+        val_unk_subs = sorted(shuffled_subs[n_known : n_known + n_val_unk], key=_natural_sort_key)
+        test_unk_subs = sorted(shuffled_subs[n_known + n_val_unk :], key=_natural_sort_key)
 
     # In open_set protocol, ONLY known_subs are in the classifier label space!
     train_subs = known_subs if protocol == "open_set" else eligible_subs
@@ -350,7 +370,10 @@ def build_session_splits(
             enroll_X.append(e_seqs)
             enroll_y.append(np.full(e_seqs.shape[0], sid, dtype=np.int64))
             enroll_meta.extend(
-                [{"subject": sub, "rec": recs[0].rec_name, "rec_gap": 0, "day_gap": 0} for _ in range(e_seqs.shape[0])]
+                [
+                    {"subject": sub, "rec": recs[0].rec_name, "rec_gap": 0, "day_gap": 0}
+                    for _ in range(e_seqs.shape[0])
+                ]
             )
 
         if protocol == "closed_set" and len(recs) >= 3:
@@ -441,6 +464,7 @@ def build_session_splits(
         "enroll": (_cat(enroll_X, np.float32), _cat(enroll_y, np.int64), enroll_meta),
         "probe": (_cat(probe_X, np.float32), _cat(probe_y, np.int64), probe_meta),
         "open_set": {
+            "fold": open_set_fold,
             "known_subjects": known_subs,
             "val_unknown_subjects": val_unk_subs,
             "test_unknown_subjects": test_unk_subs,
@@ -477,7 +501,7 @@ def apply_simulated_drift(
             out[b] += wander[None, :]
 
     if snr_db is not None:
-        sig_power = np.mean(out ** 2, axis=-1, keepdims=True) + 1e-8
+        sig_power = np.mean(out**2, axis=-1, keepdims=True) + 1e-8
         noise_power = sig_power / (10.0 ** (float(snr_db) / 10.0))
         noise = rng.normal(0.0, 1.0, size=out.shape).astype(np.float32) * np.sqrt(noise_power)
         out = out + noise

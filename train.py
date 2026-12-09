@@ -53,7 +53,18 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="cnn_only | cnn_param_matched | transformer_only | cnn_lstm | cnn_transformer",
     )
-    parser.add_argument("--protocol", type=str, default=None, choices=["closed_set", "cross_session", "open_set"])
+    parser.add_argument(
+        "--protocol", type=str, default=None, choices=["closed_set", "cross_session", "open_set"]
+    )
+    parser.add_argument(
+        "--open-set-fold",
+        type=int,
+        default=None,
+        help="Fixed open-set fold 0..4 (loads experiments/splits/open_set_k{fold}.json).",
+    )
+    parser.add_argument(
+        "--open-set-split", type=str, default=None, help="Explicit path to fixed open-set split JSON."
+    )
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--seq-len", type=int, default=None)
@@ -66,7 +77,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-subjects", type=int, default=None)
     parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint if available.")
     parser.add_argument("--smoke", action="store_true", help="Quick 2-epoch subset smoke-test mode.")
-    parser.add_argument("--save-demo-ckpt", type=str, default=None, help="Optional path to save lightweight demo weights.")
+    parser.add_argument(
+        "--save-demo-ckpt", type=str, default=None, help="Optional path to save lightweight demo weights."
+    )
     return parser.parse_args()
 
 
@@ -81,6 +94,11 @@ def apply_cli_overrides(cfg: Dict[str, Any], args: argparse.Namespace) -> Dict[s
         cfg["data"]["protocol"] = args.protocol
     else:
         cfg["data"].setdefault("protocol", "cross_session")
+    if args.open_set_split is not None:
+        cfg["data"]["open_set_split_path"] = args.open_set_split
+    elif args.open_set_fold is not None:
+        cfg["data"]["open_set_fold"] = int(args.open_set_fold)
+        cfg["data"]["open_set_split_path"] = f"experiments/splits/open_set_k{int(args.open_set_fold)}.json"
     if args.max_subjects is not None:
         cfg["data"]["max_subjects"] = args.max_subjects
     if args.model is not None:
@@ -117,6 +135,8 @@ def default_run_name(cfg: Dict[str, Any], is_smoke: bool) -> str:
         pos_tag,
         f"s{cfg['seed']}",
     ]
+    if d.get("open_set_fold") is not None:
+        parts.append(f"k{d['open_set_fold']}")
     if is_smoke or d.get("max_subjects"):
         parts.append(f"sub{d.get('max_subjects')}")
     return "_".join(parts)
@@ -173,6 +193,7 @@ def main() -> None:
         open_set_val_unknown_ratio=float(cfg["data"]["open_set_val_unknown_ratio"]),
         seed=int(cfg["seed"]),
         protocol=protocol,
+        open_set_split_path=cfg["data"].get("open_set_split_path"),
     )
 
     X_train, y_train, _ = splits["train"]

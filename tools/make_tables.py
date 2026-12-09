@@ -1,23 +1,36 @@
-"""Generate publication-ready CSV/Markdown tables, statistical tests, and 300 dpi figures.
+"""Generate publication-ready CSV/Markdown tables, Holm-corrected statistics, and 300 dpi figures.
 
-Reads ONLY verified run JSONs in `results/runs/` (excluding benchmark sidecars); never fabricates numbers.
+Reads ONLY verified run JSONs in `results/runs/`; never fabricates numbers.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy import stats
 from sklearn.manifold import TSNE
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from src.stats import (
+    decompose_partition_seed_variance,
+    holm_bonferroni,
+    paired_seed_test,
+    subject_cluster_bootstrap_ci,
+    weighted_subject_cluster_bootstrap_ci,
+)
 
 
 def load_run_jsons(runs_dir: Path) -> List[Dict[str, Any]]:
@@ -42,18 +55,45 @@ def _fmt(val: Any, digits: int = 2) -> str:
     return f"{float(val):.{digits}f}"
 
 
-def _mean_sd_ci(vals: List[float]) -> Dict[str, Any]:
-    arr = np.asarray([v for v in vals if v is not None and np.isfinite(v)], dtype=np.float64)
-    n = arr.size
-    if n == 0:
-        return {"n": 0, "mean": None, "sd": None, "ci95": None}
-    mean = float(np.mean(arr))
-    if n == 1:
-        return {"n": 1, "mean": mean, "sd": 0.0, "ci95": None}
-    sd = float(np.std(arr, ddof=1))
-    sem = sd / np.sqrt(n)
-    ci95 = float(stats.t.ppf(0.975, df=n - 1) * sem)
-    return {"n": n, "mean": mean, "sd": sd, "ci95": ci95}
+def _mean_sd_str(vals: List[float], digits: int = 2) -> str:
+    arr = np.asarray([float(v) for v in vals if v is not None and np.isfinite(float(v))], dtype=np.float64)
+    if arr.size == 0:
+        return "N/A"
+    if arr.size == 1:
+        return f"{arr[0]:.{digits}f}"
+    return f"{np.mean(arr):.{digits}f} ± {np.std(arr, ddof=1):.{digits}f}"
+
+
+def _cluster_ci_for_runs(rlist: List[Dict[str, Any]]) -> str:
+    """Compute subject-level cluster bootstrap 95% CI matching micro-averaged Rank-1."""
+    sub_counts: Dict[str, List[int]] = {}
+    for r in rlist:
+        cs = r.get("closed_set", {})
+        if cs.get("per_subject_counts"):
+            for sub, pair in cs["per_subject_counts"].items():
+                cur = sub_counts.setdefault(sub, [0, 0])
+                cur[0] += int(pair[0])
+                cur[1] += int(pair[1])
+    if sub_counts:
+        ci = weighted_subject_cluster_bootstrap_ci(
+            {s: (v[0], v[1]) for s, v in sub_counts.items()}, n_boot=1000, seed=42
+        )
+        if ci["ci_low"] is not None:
+            return f"[{ci['ci_low']:.2f}, {ci['ci_high']:.2f}]"
+
+    # Fallback to macro per-subject accuracy when older JSONs lack per_subject_counts
+    per_sub_scores: Dict[str, List[float]] = defaultdict(list)
+    for r in rlist:
+        ps = r.get("closed_set", {}).get("per_subject_acc", {})
+        for sub, acc in ps.items():
+            per_sub_scores[sub].append(float(acc) * 100.0)
+    if not per_sub_scores:
+        return "N/A"
+    sub_means = {sub: float(np.mean(vals)) for sub, vals in per_sub_scores.items()}
+    ci = subject_cluster_bootstrap_ci(sub_means, n_boot=1000, seed=42)
+    if ci["ci_low"] is None:
+        return "N/A"
+    return f"[{ci['ci_low']:.2f}, {ci['ci_high']:.2f}] (macro)"
 
 
 def save_df_csv_md(df: pd.DataFrame, csv_path: Path, md_path: Path, title: str) -> None:
@@ -72,27 +112,12 @@ def save_df_csv_md(df: pd.DataFrame, csv_path: Path, md_path: Path, title: str) 
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _paired_test(a: List[float], b: List[float]) -> Dict[str, Any]:
-    if len(a) < 2 or len(a) != len(b):
-        return {"t_p": None, "w_p": None}
-    diff = np.asarray(a) - np.asarray(b)
-    if np.allclose(diff, 0.0):
-        return {"t_p": 1.0, "w_p": 1.0}
-    _, t_p = stats.ttest_rel(a, b)
-    try:
-        _, w_p = stats.wilcoxon(a, b)
-    except ValueError:
-        w_p = None
-    return {"t_p": float(t_p), "w_p": float(w_p) if w_p is not None else None}
-
-
 def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -> None:
     comp_rows = []
     ablation_rows = []
     drift_rows = []
     open_set_rows = []
-
-    # Group runs for multi-seed summary
+    fusion_grouped: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)
     grouped: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)
 
     for r in runs:
@@ -105,16 +130,14 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
         lat = r.get("cpu_latency", {})
         proto = r.get("protocol", dcfg.get("protocol", "cross_session"))
         ds = r.get("dataset", dcfg.get("dataset", "ecgiddb"))
+        seq_n = int(dcfg.get("seq_len", 5))
+        head = mcfg.get("head_type", "softmax")
+        pos = bool(mcfg.get("use_pos_encoding", True))
 
-        key = (
-            ds,
-            proto,
-            r.get("model_name"),
-            mcfg.get("head_type", "softmax"),
-            bool(mcfg.get("use_pos_encoding", True)),
-            int(dcfg.get("seq_len", 5)),
-        )
+        key = (ds, proto, r.get("model_name"), head, pos, seq_n)
         grouped[key].append(r)
+        if ver.get("score_fusion"):
+            fusion_grouped[(ds, proto, r.get("model_name"), seq_n)].append(r)
 
         comp_rows.append(
             {
@@ -123,14 +146,15 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
                 "Protocol": proto,
                 "Seed": r.get("seed", cfg.get("seed", 42)),
                 "Model": r.get("model_name"),
+                "SeqLen": seq_n,
                 "Params": r.get("params", {}).get("trainable"),
                 "Epoch (s)": _fmt(r.get("mean_epoch_time_sec"), 2),
                 "Latency (ms/seq)": _fmt(lat.get("ms_per_sequence"), 2),
                 "Rank-1 (%)": _fmt(cs.get("rank1_percent"), 2),
-                "Rank-5 (%)": _fmt(cs.get("rank5_percent"), 2),
                 "Verif EER (%)": _fmt(ver.get("eer_percent"), 2),
-                "AUROC": _fmt(ver.get("auroc"), 4),
-                "Open-Set EER (%)": _fmt(oset.get("eer_percent"), 2) if oset.get("subject_disjoint") else "N/A",
+                "Open-Set EER (%)": (
+                    _fmt(oset.get("eer_percent"), 2) if oset.get("subject_disjoint") else "N/A"
+                ),
             }
         )
 
@@ -141,9 +165,9 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
                     "Dataset": ds,
                     "Protocol": proto,
                     "Seed": r.get("seed", cfg.get("seed", 42)),
-                    "SeqLen (N)": dcfg.get("seq_len"),
-                    "PosEnc": mcfg.get("use_pos_encoding", True),
-                    "Head": mcfg.get("head_type", "softmax"),
+                    "SeqLen (N)": seq_n,
+                    "PosEnc": pos,
+                    "Head": head,
                     "Params": r.get("params", {}).get("trainable"),
                     "Rank-1 (%)": _fmt(cs.get("rank1_percent"), 2),
                     "Verif EER (%)": _fmt(ver.get("eer_percent"), 2),
@@ -155,6 +179,7 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
                 {
                     "Run": r.get("run_name"),
                     "Dataset": ds,
+                    "Fold": oset.get("fold"),
                     "Seed": r.get("seed", cfg.get("seed", 42)),
                     "Model": r.get("model_name"),
                     "Known": oset.get("n_known_subjects"),
@@ -164,7 +189,6 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
                     "AUROC": _fmt(oset.get("auroc"), 4),
                     "DIR@Cal (%)": _fmt(100.0 * oset.get("detection_and_identification_rate", 0.0), 2),
                     "OpenSet F1": _fmt(oset.get("open_set_f1"), 4),
-                    "Unk FAR (%)": _fmt(100.0 * oset.get("unknown_false_accept_rate", 0.0), 2),
                 }
             )
 
@@ -183,92 +207,187 @@ def build_tables(runs: List[Dict[str, Any]], tables_dir: Path, runs_dir: Path) -
             base_row[f"Sim:{k_d} R1%"] = _fmt(blk.get("rank1_percent"), 2)
         drift_rows.append(base_row)
 
-    # Multi-seed summary + significance vs CNN-Only / CNN-Param-Matched
-    ms_rows = []
-    # Map (ds, proto, model_name) -> seed -> run
+    # Multi-seed summary with subject cluster bootstrap 95% CI & Holm-Bonferroni corrected p-values
     by_seed_lookup: Dict[tuple, Dict[int, Dict[str, Any]]] = defaultdict(dict)
     for key, rlist in grouped.items():
-        ds, proto, mname, head, pos, seq_n = key
         for r in rlist:
             seed = int(r.get("seed", r.get("config", {}).get("seed", 42)))
-            by_seed_lookup[(ds, proto, mname, head, pos, seq_n)][seed] = r
+            by_seed_lookup[key][seed] = r
+
+    ms_raw_rows = []
+    raw_p_r1_vs_matched: List[float | None] = []
+    raw_p_eer_vs_matched: List[float | None] = []
 
     for key, rlist in sorted(grouped.items()):
         ds, proto, mname, head, pos, seq_n = key
-        r1_s = _mean_sd_ci([r["closed_set"]["rank1_percent"] for r in rlist])
-        eer_s = _mean_sd_ci([r["verification"]["eer_percent"] for r in rlist])
-        os_vals = [r["open_set"]["eer_percent"] for r in rlist if r.get("open_set", {}).get("subject_disjoint") and r["open_set"].get("eer_percent") is not None]
-        os_s = _mean_sd_ci(os_vals)
-        md_vals = [r["drift"]["real_sessions"]["multi_day_recordings"]["rank1_percent"] for r in rlist if "multi_day_recordings" in r.get("drift", {}).get("real_sessions", {})]
-        md_s = _mean_sd_ci(md_vals)
+        r1_vals = [r["closed_set"]["rank1_percent"] for r in rlist]
+        eer_vals = [r["verification"]["eer_percent"] for r in rlist]
+        md_vals = [
+            r["drift"]["real_sessions"]["multi_day_recordings"]["rank1_percent"]
+            for r in rlist
+            if "multi_day_recordings" in r.get("drift", {}).get("real_sessions", {})
+        ]
+        os_vals = [
+            r["open_set"]["eer_percent"]
+            for r in rlist
+            if r.get("open_set", {}).get("subject_disjoint") and r["open_set"].get("eer_percent") is not None
+        ]
 
-        # Paired t-test vs cnn_only and cnn_param_matched on matching seeds
-        p_vs_cnn = None
-        p_vs_matched = None
+        ref_key = (ds, proto, "cnn_param_matched", "softmax", True, seq_n)
         cur_map = by_seed_lookup[key]
-        for ref_name, setter in [("cnn_only", "cnn"), ("cnn_param_matched", "matched")]:
-            ref_key = (ds, proto, ref_name, "softmax", True, seq_n)
-            ref_map = by_seed_lookup.get(ref_key, {})
-            common = sorted(set(cur_map.keys()) & set(ref_map.keys()))
-            if len(common) >= 2 and mname != ref_name:
-                a_vals = [cur_map[s]["closed_set"]["rank1_percent"] for s in common]
-                b_vals = [ref_map[s]["closed_set"]["rank1_percent"] for s in common]
-                res_p = _paired_test(a_vals, b_vals)["t_p"]
-                if setter == "cnn":
-                    p_vs_cnn = res_p
-                else:
-                    p_vs_matched = res_p
+        ref_map = by_seed_lookup.get(ref_key, {})
+        common = sorted(set(cur_map.keys()) & set(ref_map.keys()))
 
-        def _fmt_ms(s: Dict[str, Any]) -> str:
-            if s["mean"] is None:
-                return "N/A"
-            if s["n"] == 1:
-                return f"{s['mean']:.2f}"
-            ci_str = f" (95% CI ±{s['ci95']:.2f})" if s["ci95"] is not None else ""
-            return f"{s['mean']:.2f} ± {s['sd']:.2f}{ci_str}"
+        p_r1 = None
+        p_eer = None
+        if len(common) >= 2 and mname != "cnn_param_matched":
+            p_r1 = paired_seed_test(
+                [cur_map[s]["closed_set"]["rank1_percent"] for s in common],
+                [ref_map[s]["closed_set"]["rank1_percent"] for s in common],
+            )["t_p"]
+            p_eer = paired_seed_test(
+                [cur_map[s]["verification"]["eer_percent"] for s in common],
+                [ref_map[s]["verification"]["eer_percent"] for s in common],
+            )["t_p"]
 
-        ms_rows.append(
+        raw_p_r1_vs_matched.append(p_r1)
+        raw_p_eer_vs_matched.append(p_eer)
+
+        ms_raw_rows.append(
             {
                 "Dataset": ds,
                 "Protocol": proto,
-                "Model": f"{mname} ({head}, pos={pos})",
-                "Seeds (n)": r1_s["n"],
+                "Model": f"{mname} (N={seq_n}, {head}, pos={pos})",
+                "Seeds (n)": len(rlist),
                 "Params": rlist[0].get("params", {}).get("trainable"),
-                "Rank-1 (%) Mean±SD": _fmt_ms(r1_s),
-                "Verif EER (%) Mean±SD": _fmt_ms(eer_s),
-                "Multi-Day R1 (%)": _fmt_ms(md_s),
-                "Open-Set EER (%)": _fmt_ms(os_s),
-                "p vs cnn_only": _fmt(p_vs_cnn, 4) if p_vs_cnn is not None else "N/A",
-                "p vs param_matched": _fmt(p_vs_matched, 4) if p_vs_matched is not None else "N/A",
+                "Rank-1 (%) Mean±SD": _mean_sd_str(r1_vals),
+                "Rank-1 Subject 95% CI": _cluster_ci_for_runs(rlist),
+                "Verif EER (%) Mean±SD": _mean_sd_str(eer_vals),
+                "Multi-Day R1 (%)": _mean_sd_str(md_vals),
+                "Open-Set EER (%)": _mean_sd_str(os_vals),
+                "raw_p_r1": p_r1,
+                "raw_p_eer": p_eer,
             }
         )
 
-    save_df_csv_md(pd.DataFrame(comp_rows), tables_dir / "baseline_comparison.csv", tables_dir / "baseline_comparison.md", "All Run Results")
-    save_df_csv_md(pd.DataFrame(ms_rows), tables_dir / "multiseed_summary.csv", tables_dir / "multiseed_summary.md", "Multi-Seed Statistical Summary (Mean ± SD, 95% CI, Paired t-test)")
-    save_df_csv_md(pd.DataFrame(ablation_rows), tables_dir / "ablation_study.csv", tables_dir / "ablation_study.md", "CNN-Transformer Ablation Study")
-    save_df_csv_md(pd.DataFrame(open_set_rows), tables_dir / "open_set_results.csv", tables_dir / "open_set_results.md", "Subject-Disjoint Open-Set Recognition Results")
-    save_df_csv_md(pd.DataFrame(drift_rows), tables_dir / "drift_robustness.csv", tables_dir / "drift_robustness.md", "Temporal Drift Robustness (Real Session Gap vs Simulated Perturbations)")
+    holm_r1 = holm_bonferroni(raw_p_r1_vs_matched)
+    holm_eer = holm_bonferroni(raw_p_eer_vs_matched)
+    ms_rows = []
+    for row, adj_r1, adj_eer in zip(ms_raw_rows, holm_r1, holm_eer):
+        row_out = {k: v for k, v in row.items() if k not in ("raw_p_r1", "raw_p_eer")}
+        row_out["p_holm(R1 vs matched)"] = _fmt(adj_r1, 4)
+        row_out["p_holm(EER vs matched)"] = _fmt(adj_eer, 4)
+        ms_rows.append(row_out)
 
-    # Continuous Authentication Benchmark Table
+    # Multi-sequence score fusion table (k = 1, 3, 5, 10)
+    fusion_rows = []
+    for (ds, proto, mname, seq_n), rlist in sorted(fusion_grouped.items()):
+        row = {"Dataset": ds, "Protocol": proto, "Model": f"{mname} (N={seq_n})", "Runs": len(rlist)}
+        for k in (1, 3, 5, 10):
+            vals = [
+                r["verification"]["score_fusion"][f"k{k}"]["eer_percent"]
+                for r in rlist
+                if f"k{k}" in r["verification"].get("score_fusion", {})
+            ]
+            row[f"k={k} EER (%)"] = _mean_sd_str(vals)
+        fusion_rows.append(row)
+
+    # Open-set partition vs seed variance decomposition table
+    os_var_rows = []
+    os_by_model: Dict[tuple, Dict[int, List[float]]] = defaultdict(lambda: defaultdict(list))
+    for r in runs:
+        oset = r.get("open_set", {})
+        if oset.get("subject_disjoint") and oset.get("eer_percent") is not None:
+            fold = oset.get("fold")
+            fold_idx = int(fold) if fold is not None else int(r.get("seed", 42))
+            ds = r.get("dataset", "ecgiddb")
+            os_by_model[(ds, r.get("model_name"))][fold_idx].append(float(oset["eer_percent"]))
+
+    for (ds, mname), part_map in sorted(os_by_model.items()):
+        dec = decompose_partition_seed_variance(part_map)
+        os_var_rows.append(
+            {
+                "Dataset": ds,
+                "Model": mname,
+                "Partitions": dec["n_partitions"],
+                "Total Runs": dec["n_runs"],
+                "Open-Set EER Mean (%)": _fmt(dec["grand_mean"], 2),
+                "Partition SD (%)": _fmt(dec["partition_sd"], 2),
+                "Seed SD (%)": _fmt(dec["seed_sd"], 2),
+            }
+        )
+
+    save_df_csv_md(
+        pd.DataFrame(comp_rows),
+        tables_dir / "baseline_comparison.csv",
+        tables_dir / "baseline_comparison.md",
+        "All Run Results",
+    )
+    save_df_csv_md(
+        pd.DataFrame(ms_rows),
+        tables_dir / "multiseed_summary.csv",
+        tables_dir / "multiseed_summary.md",
+        "Multi-Seed Statistical Summary (Cluster Bootstrap 95% CIs & Holm-Corrected p-values)",
+    )
+    save_df_csv_md(
+        pd.DataFrame(fusion_rows),
+        tables_dir / "score_fusion.csv",
+        tables_dir / "score_fusion.md",
+        "Multi-Sequence Score Fusion EER (k = 1, 3, 5, 10)",
+    )
+    save_df_csv_md(
+        pd.DataFrame(ablation_rows),
+        tables_dir / "ablation_study.csv",
+        tables_dir / "ablation_study.md",
+        "CNN-Transformer Ablation Study",
+    )
+    save_df_csv_md(
+        pd.DataFrame(open_set_rows),
+        tables_dir / "open_set_results.csv",
+        tables_dir / "open_set_results.md",
+        "Subject-Disjoint Open-Set Per-Run Results",
+    )
+    save_df_csv_md(
+        pd.DataFrame(os_var_rows),
+        tables_dir / "open_set_variance.csv",
+        tables_dir / "open_set_variance.md",
+        "Open-Set Variance Decomposition (Partition SD vs Seed SD)",
+    )
+    save_df_csv_md(
+        pd.DataFrame(drift_rows),
+        tables_dir / "drift_robustness.csv",
+        tables_dir / "drift_robustness.md",
+        "Temporal Drift Robustness (Real Session Gap vs Simulated Perturbations)",
+    )
+
+    # Continuous Authentication Benchmark Table (rec_1 cal -> rec_2+ eval across seeds)
     ca_path = runs_dir / "continuous_auth_benchmark.json"
     if ca_path.exists():
         ca_data = json.loads(ca_path.read_text(encoding="utf-8"))
         ca_rows = []
         for blk in ca_data.get("results", []):
+            thr_blk = blk.get("calibrated_threshold_rec1", {})
+            thr_val = thr_blk.get("mean") if isinstance(thr_blk, dict) else blk.get("threshold")
             ca_rows.append(
                 {
                     "EMA Alpha": blk["ema_alpha"],
-                    "Threshold": _fmt(blk["threshold"], 3),
-                    "Subjects (N)": blk["n_subjects_evaluated"],
+                    "Seeds": blk.get("n_seeds", 1),
+                    "Rec1 Threshold": _fmt(thr_val, 3),
+                    "Subjects (rec_2+)": blk["n_subjects_evaluated"],
                     "Genuine Auth (%)": f"{_fmt(blk['genuine_authenticated_percent']['mean'])} ± {_fmt(blk['genuine_authenticated_percent']['std'])}",
                     "Genuine False Lock (%)": f"{_fmt(blk['genuine_false_lock_percent']['mean'])} ± {_fmt(blk['genuine_false_lock_percent']['std'])}",
-                    "Intruder Lock Rate (%)": _fmt(blk["intruder_lock_rate_percent"]),
-                    "Time-to-Flag (s)": f"{_fmt(blk['time_to_flag_sec']['mean'])} ± {_fmt(blk['time_to_flag_sec']['std'])} (p95={_fmt(blk['time_to_flag_sec']['p95'])})",
-                    "Time-to-Lock (s)": f"{_fmt(blk['time_to_lock_sec']['mean'])} ± {_fmt(blk['time_to_lock_sec']['std'])} (p95={_fmt(blk['time_to_lock_sec']['p95'])})",
-                    "Post-Takeover Accept (%)": _fmt(blk["post_takeover_false_accept_percent"]["mean"]),
+                    "Intruder Lock Rate (%)": f"{_fmt(blk['intruder_lock_rate_percent']['mean'])} ± {_fmt(blk['intruder_lock_rate_percent']['std'])}",
+                    "Time-to-Flag (s)": f"{_fmt(blk['time_to_flag_sec']['mean'])} ± {_fmt(blk['time_to_flag_sec']['std'])}",
+                    "Time-to-Lock (s)": f"{_fmt(blk['time_to_lock_sec']['mean'])} ± {_fmt(blk['time_to_lock_sec']['std'])}",
+                    "Post-Takeover Accept (%)": f"{_fmt(blk['post_takeover_false_accept_percent']['mean'])} ± {_fmt(blk['post_takeover_false_accept_percent']['std'])}",
                 }
             )
-        save_df_csv_md(pd.DataFrame(ca_rows), tables_dir / "continuous_auth_benchmark.csv", tables_dir / "continuous_auth_benchmark.md", "Continuous Authentication & Intruder Takeover Quantification")
+        save_df_csv_md(
+            pd.DataFrame(ca_rows),
+            tables_dir / "continuous_auth_benchmark.csv",
+            tables_dir / "continuous_auth_benchmark.md",
+            "Continuous Authentication (rec_0 enroll, rec_1 cal, rec_2+ test across seeds)",
+        )
 
 
 def build_figures(runs: List[Dict[str, Any]], runs_dir: Path, fig_dir: Path) -> None:
@@ -278,7 +397,6 @@ def build_figures(runs: List[Dict[str, Any]], runs_dir: Path, fig_dir: Path) -> 
 
     plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.3})
 
-    # Plot representative run per (dataset, protocol, model) for clean ROC/DET curves
     seen_labels = set()
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.5), dpi=300)
     for r in runs:
@@ -310,7 +428,6 @@ def build_figures(runs: List[Dict[str, Any]], runs_dir: Path, fig_dir: Path) -> 
     fig.savefig(fig_dir / "roc_det_curves.png", dpi=300)
     plt.close(fig)
 
-    # Bar chart from multi-seed or single-seed runs
     grouped_bars = defaultdict(list)
     for r in runs:
         lbl = f"{r.get('dataset','ecg')}/{r.get('protocol','cs')}/{r.get('model_name')}"
@@ -318,15 +435,33 @@ def build_figures(runs: List[Dict[str, Any]], runs_dir: Path, fig_dir: Path) -> 
 
     names = sorted(grouped_bars.keys())
     r1_means = [np.mean([x["closed_set"]["rank1_percent"] for x in grouped_bars[n]]) for n in names]
-    r1_stds = [np.std([x["closed_set"]["rank1_percent"] for x in grouped_bars[n]], ddof=1) if len(grouped_bars[n]) > 1 else 0.0 for n in names]
+    r1_stds = [
+        (
+            np.std([x["closed_set"]["rank1_percent"] for x in grouped_bars[n]], ddof=1)
+            if len(grouped_bars[n]) > 1
+            else 0.0
+        )
+        for n in names
+    ]
     eer_means = [np.mean([x["verification"]["eer_percent"] for x in grouped_bars[n]]) for n in names]
-    eer_stds = [np.std([x["verification"]["eer_percent"] for x in grouped_bars[n]], ddof=1) if len(grouped_bars[n]) > 1 else 0.0 for n in names]
+    eer_stds = [
+        (
+            np.std([x["verification"]["eer_percent"] for x in grouped_bars[n]], ddof=1)
+            if len(grouped_bars[n]) > 1
+            else 0.0
+        )
+        for n in names
+    ]
 
     x = np.arange(len(names))
     fig, ax = plt.subplots(figsize=(max(8, len(names) * 1.1), 4.6), dpi=300)
     w = 0.36
-    ax.bar(x - w / 2, r1_means, yerr=r1_stds, capsize=3, width=w, label="Rank-1 Accuracy (%)", color="#1f77b4")
-    ax.bar(x + w / 2, eer_means, yerr=eer_stds, capsize=3, width=w, label="Verification EER (%)", color="#d62728")
+    ax.bar(
+        x - w / 2, r1_means, yerr=r1_stds, capsize=3, width=w, label="Rank-1 Accuracy (%)", color="#1f77b4"
+    )
+    ax.bar(
+        x + w / 2, eer_means, yerr=eer_stds, capsize=3, width=w, label="Verification EER (%)", color="#d62728"
+    )
     ax.set_xticks(x)
     ax.set_xticklabels(names, rotation=25, ha="right", fontsize=7.5)
     ax.set_ylabel("Percentage (%)")
@@ -336,9 +471,16 @@ def build_figures(runs: List[Dict[str, Any]], runs_dir: Path, fig_dir: Path) -> 
     fig.savefig(fig_dir / "accuracy_eer_bars.png", dpi=300)
     plt.close(fig)
 
-    # Drift robustness plot
     fig, ax = plt.subplots(figsize=(8.5, 4.5), dpi=300)
-    conds = ["Clean", "Sim:awgn_snr_20dB", "Sim:awgn_snr_15dB", "Sim:awgn_snr_10dB", "Sim:baseline_wander", "Sim:hr_scale_0.9", "Sim:hr_scale_1.1"]
+    conds = [
+        "Clean",
+        "Sim:awgn_snr_20dB",
+        "Sim:awgn_snr_15dB",
+        "Sim:awgn_snr_10dB",
+        "Sim:baseline_wander",
+        "Sim:hr_scale_0.9",
+        "Sim:hr_scale_1.1",
+    ]
     plotted = set()
     for r in runs:
         tag = f"{r.get('dataset','ecg')}_{r.get('protocol','cs')}_{r.get('model_name')}"
@@ -363,7 +505,6 @@ def build_figures(runs: List[Dict[str, Any]], runs_dir: Path, fig_dir: Path) -> 
     fig.savefig(fig_dir / "drift_robustness.png", dpi=300)
     plt.close(fig)
 
-    # t-SNE + attention map
     viz_candidates = sorted(runs_dir.glob("*cnn_transformer*_viz.npz")) or sorted(runs_dir.glob("*_viz.npz"))
     if viz_candidates:
         viz = np.load(viz_candidates[-1])
@@ -408,7 +549,6 @@ def build_figures(runs: List[Dict[str, Any]], runs_dir: Path, fig_dir: Path) -> 
             fig.savefig(fig_dir / "example_beats_and_attention.png", dpi=300)
             plt.close(fig)
 
-    # Continuous auth latency tradeoff figure
     ca_path = runs_dir / "continuous_auth_benchmark.json"
     if ca_path.exists():
         ca_data = json.loads(ca_path.read_text(encoding="utf-8"))
@@ -424,7 +564,7 @@ def build_figures(runs: List[Dict[str, Any]], runs_dir: Path, fig_dir: Path) -> 
             ax2 = ax1.twinx()
             ax2.plot(alphas, flr, "s--", color="#1f77b4", linewidth=2, label="Genuine False Lock Rate (%)")
             ax2.set_ylabel("Genuine False Lock Rate (%)", color="#1f77b4")
-            ax1.set_title("Continuous Auth Security vs Usability Tradeoff")
+            ax1.set_title("Continuous Auth Security vs Usability Tradeoff (rec_2+)")
             fig.tight_layout()
             fig.savefig(fig_dir / "continuous_auth_tradeoff.png", dpi=300)
             plt.close(fig)
