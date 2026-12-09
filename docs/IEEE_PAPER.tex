@@ -1,0 +1,136 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
+
+\begin{document}
+
+\title{Spatio-Temporal Feature Extraction Using CNN--Transformers for Continuous ECG Biometric Recognition}
+
+\author{
+\IEEEauthorblockN{Sneha Tiwari\IEEEauthorrefmark{1}, Subham Nagar\IEEEauthorrefmark{2}, and Ankit Verma\IEEEauthorrefmark{3}}
+\IEEEauthorblockA{School of Computer Science and Engineering, Galgotias University, Greater Noida, India\\
+Project ID: BT0269 \quad SDG Alignment: Goal 3 (Good Health and Well-Being)\\
+\IEEEauthorrefmark{1}23SCSE1011452, \IEEEauthorrefmark{2}23SCSE1011026, \IEEEauthorrefmark{3}Project Guide}
+}
+
+\maketitle
+
+\begin{abstract}
+Electrocardiogram (ECG)-based biometric recognition offers intrinsic resistance to presentation spoofing, yet practical deployment is limited by inter-session morphological drift, unknown-subject impostors in open-set scenarios, and the need for continuous stream verification. We present a strictly leak-free, pre-registered benchmark comparing a lightweight Hybrid CNN--Transformer against CNN-Only, Parameter-Matched CNN, CNN-LSTM, and Transformer-Only baselines across two PhysioNet databases (ECG-ID, 90 subjects, 88 multi-recording eligible; PTB Diagnostic ECG Healthy Controls, 14 multi-visit subjects, 42 recordings) over five random seeds (42--46). With single-session enrolment (\texttt{rec\_0} only) and strictly unseen later probes (\texttt{rec\_1+}), the Hybrid CNN--Transformer (138.9K params, 5.28\,ms CPU latency/sequence) achieves 75.34\,$\pm$\,2.06\% Rank-1 and 5.80\,$\pm$\,0.48\% EER on ECG-ID, substantially outperforming Transformer-Only (56.29\,$\pm$\,5.69\%) and CNN-LSTM (73.20\,$\pm$\,1.09\%). Fair parameter matching shows that a 4-block Parameter-Matched CNN (138.2K params) reaches 80.43\,$\pm$\,2.10\% Rank-1 ($p_{\text{holm}}=0.0332$) and 4.83\,$\pm$\,0.76\% EER ($p_{\text{holm}}=0.0105$) on short 20\,s ECG-ID recordings, whereas the Hybrid CNN--Transformer achieves the lowest cross-session EER on longer-duration PTB recordings (2.60\,$\pm$\,0.26\% vs.\ 3.77\,$\pm$\,1.51\%). Fixed-partition open-set testing reveals realistic unknown-impostor EER (25.02--27.38\%). Across $n=41$ multi-visit subjects (\texttt{rec\_0} enroll, \texttt{rec\_1} threshold calibration, unseen \texttt{rec\_2+} stream evaluation), Exponential Moving Average trust scoring ($\alpha=0.35$) sustains 95.93\,$\pm$\,0.77\% genuine authenticated time while locking out intruder takeovers in 5.16\,$\pm$\,0.17\,s.
+\end{abstract}
+
+\begin{IEEEkeywords}
+ECG biometrics, CNN--Transformer, continuous authentication, temporal drift, open-set recognition, equal error rate.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Traditional biometric modalities such as fingerprints and facial recognition remain susceptible to presentation attacks and typically verify identity only once at login \cite{jain2016,odinaka2012}. Electrocardiogram (ECG) signals provide intrinsic physiological authentication governed by individual cardiac anatomy and electrical conduction \cite{israel2005}. However, real-world deployment faces cross-session variability (``temporal drift''), open-set unknown impostors, and continuous monitoring requirements \cite{pinto2018}.
+
+In this study, we enforce zero-leakage chronological and subject-disjoint splits across two PhysioNet benchmarks, introduce a parameter-matched 1D CNN baseline within 0.5\% parameter parity, report five-seed statistics with subject-level cluster bootstrap confidence intervals and Holm--Bonferroni corrections \cite{holm1979}, and quantify continuous sliding-window authentication over unseen sessions.
+
+\section{Methodology}
+\subsection{Preprocessing and Quality Control}
+Lead-I ECG signals are resampled via polyphase filtering to $f_s = 250$\,Hz and filtered using a zero-phase 4th-order Butterworth bandpass filter (0.5--40.0\,Hz). R-peaks are localized via a Pan--Tompkins-style pipeline (5--15\,Hz bandpass, derivative, squaring, 150\,ms moving-window integration, adaptive thresholding with 300\,ms refractory period, and $\pm$60\,ms apex refinement) \cite{pantompkins1985}. Beats are segmented over $[-280, +440]$\,ms ($L = 180$ samples), filtered by RR bounds (300--2000\,ms), amplitude sanity checks, and Pearson correlation ($r \ge 0.70$) against the per-recording median beat, then z-score normalized.
+
+\subsection{Zero-Leakage Protocols}
+Consecutive beats within each recording form sequences $\mathbf{X} \in \mathbb{R}^{N \times L}$ ($N=5$).
+\begin{itemize}
+    \item \textbf{Cross-Session (\texttt{cross\_session}):} Training and validation use solely \texttt{rec\_0} (split chronologically with a 2-beat purge gap). Enrolment templates use \texttt{rec\_0}; all later recordings (\texttt{rec\_1+}) remain strictly unseen until test evaluation.
+    \item \textbf{Subject-Disjoint Open-Set (\texttt{open\_set}):} Fixed folds (\texttt{open\_set\_k0..k4}) assign 52--54 known subjects for training (\texttt{rec\_0} only), 17--18 validation-unknown subjects for threshold calibration, and 17--18 completely unseen test-unknown subjects.
+\end{itemize}
+
+\subsection{Architectures and Continuous Authentication}
+All convolutional baselines share a 4-block 1D CNN stem (`BeatConvEncoder`). We compare \textbf{CNN-Only} (103.2K params), \textbf{Parameter-Matched CNN} (138.2K params, matching the hybrid within 0.47\%), \textbf{Transformer-Only} (46.6K params, patch size 15), \textbf{CNN-LSTM} (136.6K params), and \textbf{Hybrid CNN--Transformer} (138.9K params: 4-block CNN stem, scaled sinusoidal positional encoding $0.1\,\text{PE}$, 1-layer 4-head residual Transformer encoder $\mathbf{h} = \text{LN}(\mathbf{h}_{\text{cnn}} + \mathbf{h}_{\text{trans}})$, and mean+attention pooling into an L2-normalized 64-d embedding) \cite{vaswani2017}.
+
+For continuous authentication, a 6.0\,s sliding window (1.0\,s step) computes cosine similarity $\text{sim}_t$ against the \texttt{rec\_0} template and updates an EMA trust score:
+\begin{equation}
+S_t = \alpha \cdot \text{sim}_t + (1 - \alpha) \cdot S_{t-1},
+\end{equation}
+transitioning across \emph{Authenticated} ($S_t \ge \tau_{\text{cal}}$), \emph{Uncertain} ($\tau_{\text{cal}} - 0.08 \le S_t < \tau_{\text{cal}}$), and \emph{Locked} ($S_t < \tau_{\text{cal}} - 0.08$), with $\tau_{\text{cal}}$ calibrated strictly on \texttt{rec\_1} and evaluated on unseen \texttt{rec\_2+}.
+
+\section{Experimental Setup}
+We evaluate on PhysioNet ECG-ID \cite{lugovaya2005} (90 subjects, 310 recordings at 500\,Hz; 88 subjects eligible with $\ge 2$ valid recordings, 4,543 unseen \texttt{rec\_1+} test sequences) and PhysioNet PTB Healthy Controls \cite{ptb1995} (14 multi-visit subjects, 42 recordings at 1000\,Hz, 3,308 unseen test sequences). All models train for up to 20 epochs (AdamW, $\text{lr}=10^{-3}$, batch size 32, early stopping patience 6) on an Intel i5-1235U CPU across 5 seeds (42--46).
+
+\section{Results}
+\subsection{Cross-Session Comparison (5 Seeds)}
+Table~\ref{tab:main} summarizes five-seed cross-session results. On ECG-ID, CNN-Transformer outperforms Transformer-Only (+19.05\% Rank-1) and CNN-LSTM (+2.14\% Rank-1) and attains the lowest EER on PTB (2.60\,$\pm$\,0.26\%), whereas Parameter-Matched CNN leads on short 20\,s ECG-ID sessions (80.43\% vs.\ 75.34\%, $p_{\text{holm}}=0.0332$).
+
+\begin{table}[t]
+\centering
+\caption{Five-Seed Cross-Session Performance (Mean $\pm$ SD, Seeds 42--46)}
+\label{tab:main}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+Dataset & Model & Params & Rank-1 (\%) & EER (\%) & Multi-Day R1 (\%) \\
+\midrule
+ECG-ID & Transformer-Only & 46.6K & 56.29$\pm$5.69 & 11.28$\pm$2.34 & 37.17$\pm$8.91 \\
+ECG-ID & CNN-LSTM & 136.6K & 73.20$\pm$1.09 & 6.72$\pm$0.93 & 49.96$\pm$0.95 \\
+ECG-ID & CNN-Only & 103.2K & 77.58$\pm$3.62 & 5.41$\pm$0.49 & 61.06$\pm$7.03 \\
+ECG-ID & CNN-Param-Matched & 138.2K & \textbf{80.43$\pm$2.10} & \textbf{4.83$\pm$0.76} & \textbf{66.21$\pm$5.94} \\
+ECG-ID & CNN-Transformer & 138.9K & 75.34$\pm$2.06 & 5.80$\pm$0.48 & 57.70$\pm$4.68 \\
+\midrule
+PTB & CNN-Only & 98.4K & 90.02$\pm$3.14 & 3.13$\pm$0.58 & 82.70$\pm$5.37 \\
+PTB & CNN-Param-Matched & 133.4K & \textbf{91.92$\pm$3.02} & 3.77$\pm$1.51 & \textbf{86.14$\pm$4.92} \\
+PTB & CNN-Transformer & 134.1K & 89.93$\pm$2.22 & \textbf{2.60$\pm$0.26} & 82.58$\pm$3.84 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Open-Set Recognition and Continuous Authentication}
+Across four completed fixed open-set folds (\texttt{k0--k3}, 12 runs/model; \texttt{k4} pending), mean open-set EER is 27.38\% (Partition SD 3.56\%, Seed SD 3.47\%) for CNN-Only, 25.02\% (4.10\%, 2.98\%) for CNN-Param-Matched, and 26.32\% (5.94\%, 3.77\%) for CNN-Transformer. Score fusion across $k=10$ consecutive sequences reduces PTB CNN-Transformer EER from 2.75\% to 2.50\%.
+
+Table~\ref{tab:cont} reports quantified continuous authentication over $n=41$ multi-visit subjects (\texttt{rec\_1} threshold $=0.339$ evaluated on \texttt{rec\_2+} across 3 seeds).
+
+\begin{table}[t]
+\centering
+\caption{Continuous Authentication ($n=41$, \texttt{rec\_1} Calibrated $\to$ \texttt{rec\_2+} Evaluated, 3 Seeds)}
+\label{tab:cont}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{cccccc}
+\toprule
+$\alpha$ & Genuine Auth (\%) & False Lock (\%) & Intruder Lock (\%) & Time-to-Flag (s) & Time-to-Lock (s) \\
+\midrule
+0.20 & \textbf{96.23$\pm$0.71} & \textbf{3.26$\pm$0.70} & 84.55$\pm$1.41 & 6.62$\pm$0.38 & 7.63$\pm$0.26 \\
+0.35 & 95.93$\pm$0.77 & 3.54$\pm$0.87 & 84.55$\pm$1.41 & 4.77$\pm$0.26 & 5.16$\pm$0.17 \\
+0.50 & 95.49$\pm$0.47 & 3.71$\pm$0.85 & \textbf{86.99$\pm$3.73} & \textbf{4.04$\pm$0.21} & \textbf{4.36$\pm$0.19} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{../results/figures/roc_det_curves.png}
+\caption{Cross-session verification ROC and DET curves across architectures.}
+\label{fig:roc}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{../results/figures/continuous_auth_tradeoff.png}
+\caption{Continuous authentication security vs.\ usability tradeoff on unseen \texttt{rec\_2+} streams ($n=41$).}
+\label{fig:cont}
+\end{figure}
+
+\section{Conclusion and Limitations}
+We presented a strictly leak-free evaluation of CNN--Transformer architectures for continuous ECG biometric recognition across ECG-ID and PTB. While the hybrid architecture improves substantially over pure Transformers and recurrent baselines and achieves the lowest EER on PTB (2.60\%), an equal-capacity Parameter-Matched CNN leads on short 20\,s resting ECG-ID recordings prior to Phase B/C equal-budget tuning and longer-window ($N \in \{5,10,20\}$) augmentation sweeps. Future work completes open-set fold \texttt{k4} and the pre-registered Phase B/C tuning protocol on the held-out 68-subject final cohort.
+
+\begin{thebibliography}{10}
+\bibitem{jain2016} A. K. Jain, K. Nandakumar, and A. Ross, ``50 years of biometric research: Accomplishments, challenges, and opportunities,'' \emph{Pattern Recognit. Lett.}, vol. 79, pp. 80--105, 2016.
+\bibitem{odinaka2012} I. Odinaka et al., ``ECG biometric recognition: A comparative analysis,'' \emph{IEEE Trans. Inf. Forensics Security}, vol. 7, no. 6, pp. 1812--1824, Dec. 2012.
+\bibitem{israel2005} S. A. Israel et al., ``ECG to identify individuals,'' \emph{Pattern Recognit.}, vol. 38, no. 1, pp. 133--142, Jan. 2005.
+\bibitem{pinto2018} J. R. Pinto, J. S. Cardoso, and A. Louren\c{c}o, ``Evolution, current challenges, and future possibilities in ECG biometrics,'' \emph{IEEE Access}, vol. 6, pp. 34746--34776, 2018.
+\bibitem{holm1979} S. Holm, ``A simple sequentially rejective multiple test procedure,'' \emph{Scand. J. Statist.}, vol. 6, no. 2, pp. 65--70, 1979.
+\bibitem{pantompkins1985} J. Pan and W. J. Tompkins, ``A real-time QRS detection algorithm,'' \emph{IEEE Trans. Biomed. Eng.}, vol. BME-32, no. 3, pp. 230--236, Mar. 1985.
+\bibitem{vaswani2017} A. Vaswani et al., ``Attention is all you need,'' in \emph{Proc. NeurIPS}, 2017, pp. 5998--6008.
+\bibitem{lugovaya2005} T. Lugovaya, ``Biometric human identification based on electrocardiogram,'' Master's thesis, LETI, St. Petersburg, 2005.
+\bibitem{ptb1995} R. Bousseljot, D. Kreiseler, and A. Schnabel, ``Nutzung der EKG-Signaldatenbank CARDIODAT der PTB \"uber das Internet,'' \emph{Biomed. Tech.}, vol. 40, no. s1, pp. 317--318, 1995.
+\end{thebibliography}
+
+\end{document}
