@@ -13,6 +13,7 @@ from src.utils import count_parameters
     "model_name,head_type,use_pos",
     [
         ("cnn_only", "softmax", True),
+        ("cnn_param_matched", "softmax", True),
         ("transformer_only", "softmax", True),
         ("cnn_lstm", "softmax", True),
         ("cnn_transformer", "softmax", True),
@@ -65,3 +66,26 @@ def test_model_build_shapes_and_grad(model_name: str, head_type: str, use_pos: b
     with torch.no_grad():
         out_single = model(torch.randn(2, 1, 180))
     assert out_single["logits"].shape == (2, num_classes)
+
+
+def test_cnn_param_matched_parity() -> None:
+    base = {
+        "model": {
+            "name": "cnn_transformer",
+            "cnn_channels": 32,
+            "cnn_depth": 4,
+            "d_model": 64,
+            "nhead": 4,
+            "num_layers": 1,
+            "dim_feedforward": 128,
+            "dropout": 0.2,
+            "embed_dim": 64,
+            "use_pos_encoding": True,
+            "head_type": "softmax",
+        }
+    }
+    p_hyb = count_parameters(build_model(base, 88))["trainable"]
+    base["model"]["name"] = "cnn_param_matched"
+    p_cnn = count_parameters(build_model(base, 88))["trainable"]
+    rel_diff = abs(p_cnn - p_hyb) / p_hyb
+    assert rel_diff < 0.05, f"Param mismatch too large: {p_cnn} vs {p_hyb} ({rel_diff:.2%})"

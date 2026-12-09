@@ -94,16 +94,17 @@ class CNNTransformerClassifier(nn.Module):
         self, x: torch.Tensor, labels: Optional[torch.Tensor] = None
     ) -> Dict[str, Optional[torch.Tensor]]:
         B, N, L = x.shape
-        h = self.encoder(x.reshape(B * N, L)).reshape(B, N, -1)
-        if self.use_pos_encoding:
-            h = self.pos_enc(h)
+        h_cnn = self.encoder(x.reshape(B * N, L)).reshape(B, N, -1)
+        h = self.pos_enc(h_cnn) if self.use_pos_encoding else h_cnn
 
         last_attn = None
         for layer in self.layers:
             h, last_attn = layer(h)
 
-        h = self.norm(h)
-        pooled, beat_weights = self.pool(h)
+        # Residual fusion preserves fine-grained CNN beat morphology while adding temporal context
+        h = self.norm(h_cnn + h)
+        attn_pooled, beat_weights = self.pool(h)
+        pooled = 0.5 * h.mean(dim=1) + 0.5 * attn_pooled
         emb = F.normalize(self.embed_proj(pooled), p=2, dim=-1)
         logits = self.head(emb, labels=labels)
         return {

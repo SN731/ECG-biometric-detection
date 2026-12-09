@@ -1,5 +1,5 @@
-"""Evaluation suite: identification (Rank-1/5), verification (EER/ROC/DET/FAR/FRR),
-open-set protocol, session-gap & simulated drift, and CPU latency benchmarking.
+"""Evaluation suite: leak-free identification, verification (EER/ROC/DET),
+subject-disjoint open-set recognition, real & simulated drift, and CPU latency.
 """
 
 from __future__ import annotations
@@ -23,10 +23,7 @@ def compute_eer_roc_det(
     impostor_scores: np.ndarray,
     max_curve_points: int = 120,
 ) -> Dict[str, Any]:
-    """Compute Equal Error Rate (EER), AUROC, ROC, DET, and operating-point FAR/FRR.
-
-    Higher scores indicate higher similarity (more likely genuine).
-    """
+    """Compute Equal Error Rate (EER), AUROC, ROC, DET, and operating-point FAR/FRR."""
     gen = np.asarray(genuine_scores, dtype=np.float64).ravel()
     imp = np.asarray(impostor_scores, dtype=np.float64).ravel()
     if gen.size == 0 or imp.size == 0:
@@ -39,14 +36,12 @@ def compute_eer_roc_det(
     fnr = 1.0 - tpr
     auroc = float(roc_auc_score(y_true, y_score))
 
-    # Locate crossing where FPR == FNR via linear interpolation
     diff = fpr - fnr
     idx = int(np.argmin(np.abs(diff)))
     if diff[idx] == 0.0 or len(fpr) == 1:
         eer = float(0.5 * (fpr[idx] + fnr[idx]))
         eer_thresh = float(thresholds[idx])
     else:
-        # Find sign change bracket around zero crossing
         crossings = np.where(np.sign(diff[:-1]) != np.sign(diff[1:]))[0]
         if crossings.size > 0:
             i0 = int(crossings[0])
@@ -68,7 +63,6 @@ def compute_eer_roc_det(
         thr = float(thresholds[best_i]) if np.isfinite(thresholds[best_i]) else float(np.max(y_score) + 1e-6)
         return {"threshold": thr, "far": float(fpr[best_i]), "frr": float(fnr[best_i])}
 
-    # Downsample curve points for compact JSON storage
     step = max(1, len(fpr) // max_curve_points)
     sel = np.unique(np.append(np.arange(0, len(fpr), step), len(fpr) - 1))
 
@@ -107,7 +101,7 @@ def compute_identification_metrics(
     """Compute Rank-1, Rank-5, Macro-F1, per-subject accuracy, and confusion summary."""
     n = int(labels.shape[0])
     if n == 0:
-        return {"rank1_acc": 0.0, "rank5_acc": 0.0, "macro_f1": 0.0, "n_samples": 0}
+        return {"rank1_acc": 0.0, "rank1_percent": 0.0, "rank5_acc": 0.0, "rank5_percent": 0.0, "macro_f1": 0.0, "n_samples": 0}
 
     preds = np.argmax(logits, axis=1)
     rank1 = float(np.mean(preds == labels))
@@ -156,6 +150,8 @@ def predict_dataset(
     batch_size: int = 64,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray]]:
     """Run CPU inference on `(X, y)` and return logits, embeddings, labels, sample attention."""
+    if X.shape[0] == 0:
+        return np.empty((0, 1), dtype=np.float32), np.empty((0, 1), dtype=np.float32), np.empty((0,), dtype=np.int64), None
     model.eval()
     ds = ECGSequenceDataset(X, y)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=0)
@@ -227,10 +223,10 @@ def compute_verification_scores(
         return np.array([], dtype=np.float32), np.array([], dtype=np.float32)
 
     t_ids = sorted(templates.keys())
-    t_mat = np.stack([templates[k] for k in t_ids], axis=0)  # (K, D)
+    t_mat = np.stack([templates[k] for k in t_ids], axis=0)
     id_to_col = {sid: idx for idx, sid in enumerate(t_ids)}
 
-    sims = probe_embs @ t_mat.T  # Cosine similarity since both are L2-normalized
+    sims = probe_embs @ t_mat.T
     genuine: List[float] = []
     impostor: List[float] = []
 
@@ -238,17 +234,84 @@ def compute_verification_scores(
         col = id_to_col.get(int(lbl))
         if col is not None:
             genuine.append(float(sims[i, col]))
-            # Other enrolled users serve as closed-set impostor trials
             other_cols = [c for c in range(len(t_ids)) if c != col]
             if other_cols:
                 impostor.extend(sims[i, other_cols].tolist())
 
     if impostor_embs is not None and impostor_embs.shape[0] > 0:
         unk_sims = impostor_embs @ t_mat.T
-        # Max similarity across enrolled templates (hardest open-set impostor score)
         impostor.extend(np.max(unk_sims, axis=1).tolist())
 
     return np.asarray(genuine, dtype=np.float32), np.asarray(impostor, dtype=np.float32)
+
+
+def _evaluate_open_set_disjoint(
+    model: nn.Module,
+    templates: Dict[int, np.ndarray],
+    X_val: np.ndarray,
+    y_val: np.ndarray,
+    prb_embs: np.ndarray,
+    prb_labels: np.ndarray,
+    splits: Dict[str, Any],
+    batch_size: int,
+) -> Dict[str, Any]:
+    """True subject-disjoint open-set evaluation:
+    1) Calibrate unknown-rejection threshold strictly on `val_unknown` vs `val` genuine.
+    2) Evaluate `test_unknown` (never seen in training OR calibration) vs unseen known probes.
+    """
+    val_unk_X, val_unk_y, _ = splits["open_set"]["val_unknown"]
+    test_unk_X, test_unk_y, _ = splits["open_set"]["test_unknown"]
+    if len(templates) == 0 or test_unk_X.shape[0] == 0 or prb_embs.shape[0] == 0:
+        return {"note": "Insufficient open-set subjects", "eer_percent": None}
+
+    t_ids = sorted(templates.keys())
+    t_mat = np.stack([templates[k] for k in t_ids], axis=0)
+
+    # Known probe max similarity & nearest identity
+    known_sims = prb_embs @ t_mat.T
+    known_max_sim = np.max(known_sims, axis=1)
+    known_pred_ids = np.asarray([t_ids[int(c)] for c in np.argmax(known_sims, axis=1)], dtype=np.int64)
+
+    # Test unknown max similarity (100% unseen subjects!)
+    _, test_unk_embs, _, _ = predict_dataset(model, test_unk_X, test_unk_y, batch_size)
+    test_unk_max_sim = np.max(test_unk_embs @ t_mat.T, axis=1)
+
+    eer_block = compute_eer_roc_det(known_max_sim, test_unk_max_sim)
+
+    # Threshold calibration strictly on val + val_unknown (if available)
+    cal_threshold = eer_block["eer_threshold"]
+    if val_unk_X.shape[0] > 0 and X_val.shape[0] > 0:
+        _, val_embs, val_labels, _ = predict_dataset(model, X_val, y_val, batch_size)
+        _, val_unk_embs, _, _ = predict_dataset(model, val_unk_X, val_unk_y, batch_size)
+        val_gen_sims = np.max(val_embs @ t_mat.T, axis=1)
+        val_unk_sims = np.max(val_unk_embs @ t_mat.T, axis=1)
+        cal_threshold = compute_eer_roc_det(val_gen_sims, val_unk_sims)["eer_threshold"]
+
+    # Open-set recognition metrics at calibrated threshold
+    known_accepted = known_max_sim >= cal_threshold
+    dir_at_cal = float(np.mean(known_accepted & (known_pred_ids == prb_labels)))
+    far_unk_at_cal = float(np.mean(test_unk_max_sim >= cal_threshold))
+    frr_known_at_cal = float(np.mean(~known_accepted))
+
+    # Open-set F1 (known accepted as known=1, unknown rejected as unknown=0)
+    y_bin_true = np.concatenate([np.ones(known_max_sim.size), np.zeros(test_unk_max_sim.size)])
+    y_bin_pred = np.concatenate([known_max_sim >= cal_threshold, test_unk_max_sim >= cal_threshold]).astype(int)
+    os_f1 = float(f1_score(y_bin_true, y_bin_pred, zero_division=0))
+
+    eer_block.update(
+        {
+            "subject_disjoint": True,
+            "n_known_subjects": len(splits["open_set"]["known_subjects"]),
+            "n_val_unknown_subjects": len(splits["open_set"]["val_unknown_subjects"]),
+            "n_test_unknown_subjects": len(splits["open_set"]["test_unknown_subjects"]),
+            "calibrated_threshold": float(cal_threshold),
+            "detection_and_identification_rate": dir_at_cal,
+            "unknown_false_accept_rate": far_unk_at_cal,
+            "known_false_reject_rate": frr_known_at_cal,
+            "open_set_f1": os_f1,
+        }
+    )
+    return eer_block
 
 
 def evaluate_full_run(
@@ -258,10 +321,11 @@ def evaluate_full_run(
     checkpoint_path: Optional[Path] = None,
     epoch_times_sec: Optional[List[float]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
-    """Run complete evaluation: closed-set, open-set verification, real & simulated drift."""
+    """Run complete leak-free evaluation: identification, verification, open-set, real & simulated drift."""
+    protocol = splits.get("protocol", "cross_session")
     id_to_sub = splits["id_to_sub"]
-    sub_to_id = splits["sub_to_id"]
-    X_test, y_test, test_meta = splits["test"]
+    X_val, y_val, _ = splits["val"]
+    X_test, y_test, _ = splits["test"]
     X_enr, y_enr, _ = splits["enroll"]
     X_prb, y_prb, prb_meta = splits["probe"]
 
@@ -269,40 +333,31 @@ def evaluate_full_run(
     seq_len = int(X_test.shape[1]) if X_test.size else int(cfg["data"]["seq_len"])
     beat_len = int(X_test.shape[2]) if X_test.size else 180
 
-    # 1. Closed-set identification on held-out later recordings
+    # 1. Closed-set identification on strictly held-out test recordings
     test_logits, test_embs, test_labels, sample_attn = predict_dataset(model, X_test, y_test, batch_size)
     closed_set_metrics = compute_identification_metrics(test_logits, test_labels, id_to_sub)
 
-    # 2. Enrollment vs Probe verification + Open-set impostor rejection
+    # 2. Leak-free enrollment vs unseen probe verification
     _, enr_embs, enr_labels, _ = predict_dataset(model, X_enr, y_enr, batch_size)
     prb_logits, prb_embs, prb_labels, _ = predict_dataset(model, X_prb, y_prb, batch_size)
-
-    known_subs = set(splits["open_set"]["known_subjects"])
-    unk_subs = set(splits["open_set"]["test_unknown_subjects"])
-    known_ids = {sub_to_id[s] for s in known_subs if s in sub_to_id}
-    unk_ids = {sub_to_id[s] for s in unk_subs if s in sub_to_id}
-
     all_templates = build_subject_templates(enr_embs, enr_labels)
+
     gen_all, imp_all = compute_verification_scores(all_templates, prb_embs, prb_labels)
     verif_metrics = compute_eer_roc_det(gen_all, imp_all)
 
-    # Open-set verification (enrolled = known_ids, impostors = unseen unk_ids)
-    known_templates = {k: v for k, v in all_templates.items() if k in known_ids}
-    known_prb_mask = np.isin(prb_labels, list(known_ids))
-    unk_prb_mask = np.isin(prb_labels, list(unk_ids))
-    open_set_metrics: Dict[str, Any] = {}
-    if known_templates and np.any(known_prb_mask) and np.any(unk_prb_mask):
-        gen_os, imp_os = compute_verification_scores(
-            known_templates,
-            prb_embs[known_prb_mask],
-            prb_labels[known_prb_mask],
-            impostor_embs=prb_embs[unk_prb_mask],
+    # 3. Open-set evaluation (valid & strictly subject-disjoint when protocol == "open_set")
+    if protocol == "open_set":
+        open_set_metrics = _evaluate_open_set_disjoint(
+            model, all_templates, X_val, y_val, prb_embs, prb_labels, splits, batch_size
         )
-        open_set_metrics = compute_eer_roc_det(gen_os, imp_os)
     else:
-        open_set_metrics = {"note": "Insufficient open-set subjects in subset", "eer_percent": None}
+        open_set_metrics = {
+            "subject_disjoint": False,
+            "eer_percent": None,
+            "note": f"Not an open-set run (protocol={protocol}); run with --protocol open_set for subject-disjoint open-set evaluation.",
+        }
 
-    # 3. Real session-gap drift (from actual recording gap & header date gap)
+    # 4. Real session-gap drift (on strictly unseen probe recordings!)
     real_drift: Dict[str, Any] = {}
     rec_gaps = np.asarray([m.get("rec_gap", 1) for m in prb_meta], dtype=np.int64)
     day_gaps = [m.get("day_gap") for m in prb_meta]
@@ -324,7 +379,7 @@ def evaluate_full_run(
                 "eer_percent": eer_val,
             }
 
-    # 4. Controlled perturbation drift (explicitly marked SIMULATED)
+    # 5. Controlled perturbation drift (explicitly marked SIMULATED)
     ecfg = cfg.get("eval", {})
     sim_drift: Dict[str, Any] = {}
     for snr in ecfg.get("drift_snr_levels", [20.0, 15.0, 10.0]):
@@ -361,7 +416,7 @@ def evaluate_full_run(
             "eer_percent": compute_eer_roc_det(g_h, i_h)["eer_percent"] if g_h.size and i_h.size else None,
         }
 
-    # 5. Model footprint & CPU latency
+    # 6. Model footprint & CPU latency
     params = count_parameters(model)
     ckpt_mb = float(checkpoint_path.stat().st_size / (1024 * 1024)) if checkpoint_path and checkpoint_path.exists() else None
     latency = measure_cpu_latency(
@@ -373,6 +428,9 @@ def evaluate_full_run(
     )
 
     results = {
+        "protocol": protocol,
+        "dataset": cfg["data"]["dataset"],
+        "seed": int(cfg["seed"]),
         "model_name": cfg["model"]["name"],
         "config": cfg,
         "num_classes": int(splits["num_classes"]),
@@ -389,9 +447,11 @@ def evaluate_full_run(
         },
     }
 
+    test_preds = np.argmax(test_logits, axis=1).astype(np.int64) if test_logits.size else np.empty((0,), dtype=np.int64)
     viz_artifacts = {
         "test_embeddings": test_embs.astype(np.float32),
         "test_labels": test_labels.astype(np.int64),
+        "test_preds": test_preds,
         "sample_sequences": X_test[:8].astype(np.float32),
     }
     if sample_attn is not None:

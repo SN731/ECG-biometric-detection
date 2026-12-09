@@ -1,8 +1,9 @@
-"""Unit tests for EER computation (hand-verified) and zero-leakage session splits."""
+"""Unit tests for EER computation (hand-verified) and strictly leak-free splits."""
 
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from src.dataset import RecordingItem, build_session_splits
 from src.evaluate import compute_eer_roc_det
@@ -17,13 +18,6 @@ def test_eer_separable_scores_is_zero() -> None:
 
 
 def test_eer_hand_computed_25_percent() -> None:
-    # Hand-computed check:
-    # genuine  = [0.4, 0.6, 0.8, 0.9]
-    # impostor = [0.1, 0.3, 0.5, 0.7]
-    # At threshold ~0.55:
-    #   impostor >= 0.55 -> {0.7} => FAR = 1/4 = 0.25
-    #   genuine  <  0.55 -> {0.4} => FRR = 1/4 = 0.25
-    # Exact EER = 0.25 (25.0%)
     genuine = np.array([0.4, 0.6, 0.8, 0.9])
     impostor = np.array([0.1, 0.3, 0.5, 0.7])
     res = compute_eer_roc_det(genuine, impostor)
@@ -31,12 +25,13 @@ def test_eer_hand_computed_25_percent() -> None:
     assert abs(res["eer_percent"] - 25.0) < 2.0
 
 
-def test_session_splits_have_no_recording_leakage() -> None:
+def _make_dummy_items(n_subs: int = 10, recs_per_sub: int = 4) -> list[RecordingItem]:
     rng = np.random.default_rng(7)
     items = []
-    for sub in ["Person_01", "Person_02", "Person_03", "Person_04"]:
-        for rec_i in range(3):
-            beats = rng.normal(0.0, 1.0, size=(12, 180)).astype(np.float32)
+    for s in range(n_subs):
+        sub = f"Person_{s + 1:02d}"
+        for rec_i in range(recs_per_sub):
+            beats = rng.normal(0.0, 1.0, size=(14, 180)).astype(np.float32)
             items.append(
                 RecordingItem(
                     subject=sub,
@@ -46,16 +41,40 @@ def test_session_splits_have_no_recording_leakage() -> None:
                     beats=beats,
                 )
             )
+    return items
 
-    splits = build_session_splits(items, seq_len=5, seq_stride=1, purge_gap_beats=2, seed=42)
+
+@pytest.mark.parametrize("protocol", ["closed_set", "cross_session", "open_set"])
+def test_zero_recording_overlap_across_protocols(protocol: str) -> None:
+    items = _make_dummy_items(n_subs=10, recs_per_sub=4)
+    splits = build_session_splits(items, seq_len=5, seq_stride=1, purge_gap_beats=2, seed=42, protocol=protocol)
+
     _, _, tr_meta = splits["train"]
     _, _, va_meta = splits["val"]
     _, _, te_meta = splits["test"]
+    _, _, pr_meta = splits["probe"]
 
     tr_pairs = {(m["subject"], m["rec"]) for m in tr_meta}
     va_pairs = {(m["subject"], m["rec"]) for m in va_meta}
     te_pairs = {(m["subject"], m["rec"]) for m in te_meta}
+    pr_pairs = {(m["subject"], m["rec"]) for m in pr_meta}
 
-    assert tr_pairs.isdisjoint(va_pairs)
+    # Probe and Test must NEVER overlap with Train or Val!
     assert tr_pairs.isdisjoint(te_pairs)
     assert va_pairs.isdisjoint(te_pairs)
+    assert tr_pairs.isdisjoint(pr_pairs)
+    assert va_pairs.isdisjoint(pr_pairs)
+
+    if protocol == "open_set":
+        # Unknown subjects must NEVER appear in train, val, or enroll!
+        known = set(splits["open_set"]["known_subjects"])
+        val_unk = set(splits["open_set"]["val_unknown_subjects"])
+        test_unk = set(splits["open_set"]["test_unknown_subjects"])
+        assert known.isdisjoint(val_unk)
+        assert known.isdisjoint(test_unk)
+        assert val_unk.isdisjoint(test_unk)
+        train_subs = {m["subject"] for m in tr_meta}
+        val_subs = {m["subject"] for m in va_meta}
+        assert train_subs == known
+        assert val_subs <= known
+        assert splits["num_classes"] == len(known)

@@ -1,0 +1,159 @@
+{
+  "checkpoint": "results\\checkpoints\\ecgiddb_cross_session_cnn_transformer_N5_softmax_pos1_s42\\best_checkpoint.pt",
+  "raw_dir": "data\\raw\\ecgiddb",
+  "window_sec": 6.0,
+  "step_sec": 1.0,
+  "threshold": 0.3205585808256362,
+  "results": [
+    {
+      "ema_alpha": 0.2,
+      "threshold": 0.3205585808256362,
+      "uncertain_margin": 0.08,
+      "n_subjects_evaluated": 88,
+      "genuine_authenticated_percent": {
+        "n": 88,
+        "mean": 95.22727272727273,
+        "std": 20.959094470128687,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "genuine_false_lock_percent": {
+        "n": 88,
+        "mean": 4.545454545454546,
+        "std": 20.94925949417382,
+        "median": 0.0,
+        "p95": 0.0
+      },
+      "genuine_mean_trust": {
+        "n": 88,
+        "mean": 0.8562402272727273,
+        "std": 0.19785357405860488,
+        "median": 0.9289033333333334,
+        "p95": 0.9861366666666668
+      },
+      "intruder_flag_rate_percent": 86.36363636363636,
+      "intruder_lock_rate_percent": 84.0909090909091,
+      "time_to_flag_sec": {
+        "n": 76,
+        "mean": 6.342105263157895,
+        "std": 3.0179579479241587,
+        "median": 7.0,
+        "p95": 10.5
+      },
+      "time_to_lock_sec": {
+        "n": 74,
+        "mean": 7.608108108108108,
+        "std": 3.6744865173565033,
+        "median": 8.0,
+        "p95": 12.349999999999994
+      },
+      "post_takeover_false_accept_percent": {
+        "n": 88,
+        "mean": 35.79545454545455,
+        "std": 28.756672025773604,
+        "median": 30.0,
+        "p95": 100.0
+      }
+    },
+    {
+      "ema_alpha": 0.35,
+      "threshold": 0.3205585808256362,
+      "uncertain_margin": 0.08,
+      "n_subjects_evaluated": 88,
+      "genuine_authenticated_percent": {
+        "n": 88,
+        "mean": 95.0,
+        "std": 21.063669217862785,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "genuine_false_lock_percent": {
+        "n": 88,
+        "mean": 4.7727272727272725,
+        "std": 21.007785788627434,
+        "median": 0.0,
+        "p95": 12.99999999999983
+      },
+      "genuine_mean_trust": {
+        "n": 88,
+        "mean": 0.8577654545454546,
+        "std": 0.19788116844221598,
+        "median": 0.9299566666666667,
+        "p95": 0.9853803333333333
+      },
+      "intruder_flag_rate_percent": 88.63636363636364,
+      "intruder_lock_rate_percent": 86.36363636363636,
+      "time_to_flag_sec": {
+        "n": 78,
+        "mean": 4.410256410256411,
+        "std": 2.2530550539782808,
+        "median": 4.5,
+        "p95": 7.0
+      },
+      "time_to_lock_sec": {
+        "n": 76,
+        "mean": 5.315789473684211,
+        "std": 2.9808747097266126,
+        "median": 5.0,
+        "p95": 10.5
+      },
+      "post_takeover_false_accept_percent": {
+        "n": 88,
+        "mean": 27.102272727272727,
+        "std": 29.12242875936527,
+        "median": 20.0,
+        "p95": 100.0
+      }
+    },
+    {
+      "ema_alpha": 0.5,
+      "threshold": 0.3205585808256362,
+      "uncertain_margin": 0.08,
+      "n_subjects_evaluated": 88,
+      "genuine_authenticated_percent": {
+        "n": 88,
+        "mean": 94.77272727272727,
+        "std": 21.092725132702583,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "genuine_false_lock_percent": {
+        "n": 88,
+        "mean": 4.848484848484848,
+        "std": 21.075241300870882,
+        "median": 0.0,
+        "p95": 17.33333333333311
+      },
+      "genuine_mean_trust": {
+        "n": 88,
+        "mean": 0.8582868181818184,
+        "std": 0.19872957005894545,
+        "median": 0.9287900000000001,
+        "p95": 0.9853006666666666
+      },
+      "intruder_flag_rate_percent": 90.9090909090909,
+      "intruder_lock_rate_percent": 87.5,
+      "time_to_flag_sec": {
+        "n": 80,
+        "mean": 3.7375,
+        "std": 2.226103765479845,
+        "median": 4.0,
+        "p95": 6.0
+      },
+      "time_to_lock_sec": {
+        "n": 77,
+        "mean": 4.311688311688312,
+        "std": 2.545686445837248,
+        "median": 4.0,
+        "p95": 7.0
+      },
+      "post_takeover_false_accept_percent": {
+        "n": 88,
+        "mean": 23.40909090909091,
+        "std": 28.833105319795944,
+        "median": 15.0,
+        "p95": 100.0
+      }
+    }
+  ]
+}

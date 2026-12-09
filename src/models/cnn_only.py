@@ -19,6 +19,7 @@ class CNNOnlyClassifier(nn.Module):
         num_classes: int,
         cnn_channels: int = 32,
         cnn_depth: int = 3,
+        max_channels: int = 128,
         d_model: int = 64,
         embed_dim: int = 64,
         dropout: float = 0.2,
@@ -32,6 +33,7 @@ class CNNOnlyClassifier(nn.Module):
             depth=cnn_depth,
             out_dim=d_model,
             dropout=dropout,
+            max_channels=max_channels,
         )
         self.embed_proj = nn.Linear(d_model, embed_dim)
         self.head = ClassifierHead(

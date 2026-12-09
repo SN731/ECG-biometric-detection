@@ -7,85 +7,72 @@
 
 ## Abstract
 
-Electrocardiogram (ECG)-based biometric recognition offers strong resistance against presentation spoofing because cardiac electrical activity is intrinsic and difficult to replicate. However, practical deployment is hindered by *temporal drift*—natural variations in P-QRS-T morphology and heart rate caused by stress, physical activity, fatigue, and recording-session shifts. Convolutional Neural Networks (CNNs) extract fine-grained morphological features within individual heartbeats but do not model long-range inter-beat dynamics, whereas standalone sequence or Transformer models without convolutional inductive bias can miss local waveform detail. We present a lightweight hybrid CNN-Transformer framework that combines a per-beat 1D CNN stem with sinusoidal positional encoding, multi-head self-attention across consecutive heartbeat sequences ($N = 5$), and attention pooling to generate compact L2-normalized embeddings for both closed-set identification and continuous open-set verification. Evaluated under strict recording/session-wise splits on the PhysioNet ECG-ID database (`ecgiddb`, 90 subjects total; 88 subjects with $\ge 2$ valid recordings retained after quality control), the proposed CNN-Transformer achieves **86.46% Rank-1 accuracy** (vs. 84.59% CNN-Only, 83.98% Transformer-Only, and 81.78% CNN-LSTM) and **87.23% Rank-1 accuracy on multi-day recordings** (outperforming CNN-Only at 80.61% by **+6.62 percentage points**), while running in **5.28 ms per 5-beat sequence** on a standard laptop CPU.
+Electrocardiogram (ECG)-based biometric recognition offers intrinsic resistance to presentation spoofing, yet real-world deployment faces cross-session variability ("temporal drift"), unknown impostors (open-set rejection), and continuous stream monitoring requirements. We present a strictly controlled, leak-free evaluation of a lightweight hybrid **CNN-Transformer** architecture against **CNN-Only**, **Parameter-Matched CNN**, **Transformer-Only**, and **CNN-LSTM** baselines across two PhysioNet databases (**ECG-ID**, 90 subjects, 88 multi-recording eligible; **PTB Diagnostic ECG Healthy Controls**, 14 multi-visit subjects, 42 recordings) and three strictly isolated protocols (**Cross-Session**, **Subject-Disjoint Open-Set**, and **Continuous Sliding-Window Authentication**), evaluated over 3 random seeds (`42, 43, 44`) with 95% confidence intervals and paired $t$-tests.
+
+On ECG-ID cross-session evaluation (Session 1 enrolment only; 4,543 strictly unseen later-session sequences), the hybrid CNN-Transformer (`138.9K` params) achieves **76.20 ± 1.55% Rank-1** and **5.72 ± 0.33% EER**, substantially outperforming Transformer-Only (`57.41 ± 7.72%`, `p = 0.0276` vs. param-matched) and CNN-LSTM (`73.42 ± 1.45%`), while revealing that an equal-capacity 4-block **Parameter-Matched CNN** (`138.2K` params) achieves **81.03 ± 1.04% Rank-1** and **4.73 ± 0.13% EER** (`p = 0.0789`) in the low-shot single-session (20 s) regime. On longer-duration PTB cross-session recordings (`3,308` unseen test sequences), CNN-Transformer attains the **lowest verification EER (`2.50 ± 0.14%`)**. Under strictly subject-disjoint open-set evaluation (`62` known / `13` calibration-unknown / `13` test-unknown), all models experience realistic unknown-impostor degradation (`25.97%–28.57%` open-set EER), highlighting open-set thresholding as a primary deployment bottleneck. Finally, across `88` continuous authentication takeover trials, EMA trust-score smoothing ($\alpha = 0.35$) maintains **95.00% genuine authenticated time** (`4.77%` false lock) while locking out unseen intruders in **5.32 ± 2.98 s** (`86.36%` lock rate).
 
 ---
 
 ## I. Methodology
 
 ### A. Preprocessing & Quality Control (`src/preprocess.py`)
-Raw single-lead (Lead I) ECG waveforms are resampled via polyphase filtering to a uniform sampling rate of $f_s = 250\text{ Hz}$ and filtered using a zero-phase 4th-order Butterworth bandpass filter ($0.5\text{--}40.0\text{ Hz}$) to suppress baseline wander and high-frequency electromyographic noise (with an optional 50/60 Hz IIR notch filter). R-peaks are localized using a Pan-Tompkins-style pipeline (5–15 Hz QRS bandpass, first-order differentiation, squaring, 150 ms moving-window integration, adaptive peak thresholding with a 300 ms refractory period, and local apex refinement). Heartbeats are segmented over $[-280\text{ ms}, +440\text{ ms}]$ ($L = 180$ samples @ 250 Hz), filtered by RR-interval bounds ($300\text{--}2000\text{ ms}$), amplitude sanity checks, and Pearson correlation ($\ge 0.70$) against the per-recording median beat, and individually z-score normalized.
+Single-lead (Lead I) ECG signals are resampled via polyphase filtering to $f_s = 250\text{ Hz}$ and filtered using a zero-phase 4th-order Butterworth bandpass filter ($0.5\text{--}40.0\text{ Hz}$). R-peaks are detected via a Pan-Tompkins-style pipeline (5–15 Hz bandpass, derivative, squaring, 150 ms moving-window integration, adaptive thresholding with 300 ms refractory period, and local apex refinement). Beats are segmented over $[-280\text{ ms}, +440\text{ ms}]$ ($L = 180$ samples), filtered by RR-interval bounds ($300\text{--}2000\text{ ms}$), amplitude sanity checks, and Pearson correlation ($r \ge 0.70$) against the per-recording median beat, and individually z-score normalized.
 
-### B. Session-Wise Sequence Construction (`src/dataset.py`)
-To prevent beat-level data leakage, consecutive valid beats within each recording are grouped into spatio-temporal sequences $\mathbf{X} \in \mathbb{R}^{N \times L}$ ($N = 5$ beats) without crossing recording boundaries. All dataset splits strictly isolate later recordings from training and validation:
-1. **Closed-Set Identification:** For subjects with $\ge 3$ recordings, earlier recordings form the training set, the penultimate recording forms validation, and the final recording forms the unseen test set. For subjects with 2 recordings, Recording 1 is split temporally with a 2-beat purge gap into `[train | purge | val]`, keeping Recording 2 strictly unseen for testing.
-2. **Cohort Filtering Transparency:** Out of all 90 subjects in PhysioNet ECG-ID, 1 subject (`Person_74`) contains only a single 20 s recording in the official database and 1 subject (`Person_13`) failed morphological correlation quality control ($r \ge 0.70$) on its first recording (`0/30` beats retained), leaving **88 subjects** (`309` valid recordings, `7,556` beats, `1,817` unseen test sequences) for strict cross-recording evaluation.
-3. **Open-Set Verification:** Subjects are partitioned disjointly (70% known / 15% validation-unknown / 15% test-unknown). Enrolled templates from Recording 1 are evaluated against later probe recordings from known subjects (`3,627` genuine trials) and unseen unknown subjects (`221,679` impostor trials).
-4. **Temporal Drift Evaluation:** Real cross-recording gaps (`session_gap_1`, `session_gap_2+`) and calendar-date gaps (`same_day` vs. `multi_day` parsed from `.hea` headers) are evaluated alongside controlled perturbations (additive Gaussian noise at 20/15/10 dB SNR, sinusoidal baseline wander, and heart-rate scaling $\times 0.9, \times 1.1$, explicitly labeled as simulated).
+### B. Zero-Leakage Protocols (`src/dataset.py`)
+1. **Cross-Session Protocol (`cross_session`):** Training and early-stopping validation come *exclusively* from Session 1 (`rec_0`, split chronologically with a 2-beat purge gap `[train | purge | val]`). Enrolment templates are built from `rec_0`, and **all later recordings (`rec_1+`) are 100% unseen** until final testing, verification EER, and session/date-gap drift evaluation.
+2. **Subject-Disjoint Open-Set Protocol (`open_set`):** Subjects are partitioned disjointly per seed into **70% known (`62`) / 15% val-unknown (`13`) / 15% test-unknown (`13`)**. Models train exclusively on known subjects' `rec_0`; `val-unknown` calibrates the cosine rejection threshold; `test-unknown` subjects are never seen during training or threshold tuning.
+3. **Cohort Eligibility:** Out of 90 ECG-ID subjects, `Person_74` has only 1 recording and `Person_13` failed `r >= 0.70` correlation QC on `rec_1` (`0/30` beats kept), leaving **88 subjects** (`309` valid recordings, `7,556` beats). On PTB Healthy Controls, all **14 multi-visit subjects** (`42` recordings, `5,183` beats) are retained.
 
-### C. Hybrid CNN-Transformer Architecture (`src/models/cnn_transformer.py`)
-Given $\mathbf{X} \in \mathbb{R}^{B \times N \times L}$:
-1. **Local Morphological Encoder (`BeatConvEncoder`):** A 3-block 1D CNN (`cnn_channels=32`, Conv1d–BatchNorm–GELU–MaxPool1d, global average pooling, LayerNorm projection) maps each beat independently to $\mathbf{h}_t \in \mathbb{R}^{64}$.
-2. **Temporal Positional Encoding:** Deterministic sinusoidal positional encodings preserve beat ordering across the $N$-beat window.
-3. **Inter-Beat Self-Attention:** A 2-layer, 4-head Transformer encoder (`dim_feedforward=128`, dropout `0.2`) models inter-beat rhythm dynamics and contextualizes waveform variations.
-4. **Attention Pooling & Metric Head:** Learnable attention pooling aggregates the sequence into an L2-normalized embedding $\mathbf{z} \in \mathbb{R}^{64}$ with configurable Softmax or ArcFace ($s = 16.0, m = 0.25$) heads.
+### C. Architectures & Parameter-Matched Baseline (`src/models/`)
+- **CNN-Only (`103.2K` params):** 4-block 1D CNN (`cnn_channels=32`) + mean pooling over $N=5$ beats.
+- **Parameter-Matched CNN (`138.2K` params):** 4-block 1D CNN (`cnn_channels=40`, `max_channels=144`, `d_model=88`) matching the hybrid model within **0.47% parameters**.
+- **Transformer-Only (`46.6K` params):** Patch projection (`patch_size=15`) + 1-layer Transformer + attention pooling.
+- **CNN-LSTM (`136.6K` params):** Identical 4-block CNN stem + 1-layer LSTM across $N=5$ beats.
+- **CNN-Transformer (`138.9K` params):** Identical 4-block CNN stem + scaled sinusoidal positional encoding (`0.1 * pe`) + 1-layer multi-head self-attention (`nhead=4`) with residual fusion (`h_cnn + Transformer(h)`) and hybrid mean+attention pooling into an L2-normalized 64-d embedding.
 
 ### D. Continuous Authentication Engine (`src/continuous_auth.py`)
-During continuous deployment, a sliding window ($W = 6\text{ s}$, step $\Delta t = 1\text{ s}$) extracts recent beats, computes cosine similarity $\text{sim}_t = \mathbf{z}_t^\top \mathbf{e}_{\text{user}}$ against the enrolled template, and updates an Exponential Moving Average trust score:
-$$S_t = \alpha \cdot \text{sim}_t + (1 - \alpha) \cdot S_{t-1}$$
-System state transitions across **Authenticated** ($S_t \ge \tau$), **Uncertain** ($\tau - \delta \le S_t < \tau$), and **Locked** ($S_t < \tau - \delta$), where $\tau$ is calibrated at the validation/verification EER operating point.
+A sliding window ($W = 6.0\text{ s}$, step $1.0\text{ s}$) extracts recent beats, computes cosine similarity against the Session-1 template, and updates an Exponential Moving Average (EMA) trust score $S_t = \alpha \cdot \text{sim}_t + (1 - \alpha) \cdot S_{t-1}$ across states **Authenticated** ($S_t \ge \tau$), **Uncertain** ($\tau - 0.08 \le S_t < \tau$), and **Locked** ($S_t < \tau - 0.08$), with $\tau = 0.321$ from the validation/EER operating point.
 
 ---
 
-## II. Experimental Setup
+## II. Results (3 Seeds: 42, 43, 44; Strictly Leak-Free)
 
-- **Dataset:** PhysioNet ECG-ID (`ecgiddb`): 90 total volunteers, 310 recordings at 500.0 Hz (20.0 s each, 103.33 minutes total; 20 subjects with $\ge 2$ calendar dates); 88 subjects eligible for strict cross-recording evaluation.
-- **Hardware & Runtime:** All training and latency measurements ran on CPU (Windows 11, Intel Core i5-1235U, 7.73 GB RAM, PyTorch 2.14.0+cpu, 4 CPU threads, `num_workers=0`, `float32`).
-- **Optimization:** Shared across all models: AdamW ($\text{lr}=10^{-3}$, weight decay $10^{-4}$), CosineAnnealingLR, batch size 32, 25 epochs (early stopping patience 6), class-balanced sampling, seed 42.
+### Table I: Multi-Seed Cross-Session Identification & Verification
+*(Source: `results/tables/multiseed_summary.md`)*
 
----
+| Dataset | Model | Params | Rank-1 (%) Mean ± SD | Verif EER (%) Mean ± SD | Multi-Day R1 (%) Mean ± SD | $p$ vs. Param-Matched |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **ECG-ID** (88 subs, 4,543 test) | Transformer-Only | 46,617 | 57.41 ± 7.72 | 11.60 ± 3.14 | 40.19 ± 10.97 | 0.0276 |
+| **ECG-ID** (88 subs, 4,543 test) | CNN-LSTM | 136,568 | 73.42 ± 1.45 | 6.22 ± 0.56 | 50.02 ± 0.72 | 0.0027 |
+| **ECG-ID** (88 subs, 4,543 test) | CNN-Only | 103,160 | 76.93 ± 4.35 | 5.60 ± 0.41 | 60.46 ± 7.65 | 0.2113 |
+| **ECG-ID** (88 subs, 4,543 test) | **CNN-Param-Matched** | 138,216 | **81.03 ± 1.04** | **4.73 ± 0.13** | **67.74 ± 4.12** | — |
+| **ECG-ID** (88 subs, 4,543 test) | **CNN-Transformer** | 138,873 | 76.20 ± 1.55 | 5.72 ± 0.33 | 59.47 ± 5.64 | 0.0789 |
+| **PTB** (14 subs, 3,308 test) | CNN-Only | 98,350 | 91.03 ± 2.20 | 3.00 ± 0.75 | 84.39 ± 3.83 | 0.5003 |
+| **PTB** (14 subs, 3,308 test) | CNN-Param-Matched | 133,406 | **92.16 ± 4.23** | 2.96 ± 0.94 | **86.64 ± 6.89** | — |
+| **PTB** (14 subs, 3,308 test) | **CNN-Transformer** | 134,063 | 90.93 ± 2.22 | **2.50 ± 0.14** | 84.29 ± 3.91 | 0.6057 |
 
-## III. Results (From Verified JSON Outputs, 88 Cross-Session Subjects)
+### Table II: Subject-Disjoint Open-Set Recognition (ECG-ID, 62 Known / 13 Val-Unk / 13 Test-Unk, 3 Seeds)
+*(Source: `results/tables/multiseed_summary.md` & `results/tables/open_set_results.md`)*
 
-### Table I: Model Comparison on Unseen Later Recordings
-*(Source: `results/tables/baseline_comparison.md`)*
+| Model | Params | Known Rank-1 (%) | Closed Verif EER (%) | True Open-Set EER (%) | $p$ vs. Param-Matched |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| CNN-Only | 101,470 | 73.95 ± 5.79 | 5.79 ± 1.07 | **25.97 ± 4.46** | 0.5267 |
+| CNN-Param-Matched | 136,526 | **76.60 ± 9.51** | **5.64 ± 1.86** | 27.22 ± 7.66 | — |
+| **CNN-Transformer** | 137,183 | **76.60 ± 2.90** | 6.33 ± 2.79 | 28.57 ± 11.20 | 0.9994 |
 
-| Model | Params | Epoch (s) | Latency (ms/seq) | Rank-1 (%) | Rank-5 (%) | Verif EER (%) | AUROC | Open-Set EER (%) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| CNN-Only | 53,752 | 15.63 | 3.20 | 84.59 | **95.43** | 4.51 | **0.9870** | 4.12 |
-| Transformer-Only | 80,089 | **11.70** | **3.06** | 83.98 | 92.90 | 4.36 | 0.9839 | **3.12** |
-| CNN-LSTM | 120,440 | 16.96 | 4.42 | 81.78 | 94.33 | 4.34 | 0.9850 | 3.92 |
-| **CNN-Transformer (Proposed)** | 122,937 | 17.21 | 5.28 | **86.46** | 94.44 | 4.54 | 0.9843 | 4.26 |
+### Table III: Quantified Continuous Authentication & Intruder Takeover ($N = 88$ Unseen Session-2 Streams)
+*(Source: `results/tables/continuous_auth_benchmark.md`)*
 
-### Table II: CNN-Transformer Ablation Study
-*(Source: `results/tables/ablation_study.md`)*
-
-| Variant | PosEnc | Head | Params | Rank-1 (%) | Rank-5 (%) | Verif EER (%) | Open-Set EER (%) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **CNN-Transformer (Proposed)** | **True** | **Softmax** | 122,937 | **86.46** | 94.44 | 4.54 | 4.26 |
-| CNN-Transformer (No PosEnc) | False | Softmax | 122,937 | 84.81 | **95.05** | **4.12** | **3.56** |
-| CNN-Transformer (ArcFace) | True | ArcFace | 122,849 | 81.84 | 94.99 | 4.63 | 4.27 |
-
-### Table III: Temporal Drift Robustness (Real Session Gap vs. Simulated Perturbations)
-*(Source: `results/tables/drift_robustness.md`)*
-
-| Model | Clean R1 (%) | Real: Gap 1 R1 (%) | Real: Gap 2+ R1 (%) | Real: Same-Day R1 (%) | Real: Multi-Day R1 (%) | Sim: AWGN 20 dB R1 (%) | Sim: Baseline Wander R1 (%) | Sim: HR ×1.1 R1 (%) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| CNN-Only | 84.59 | 91.00 | 84.69 | 91.11 | 80.61 | 23.23 | **80.96** | **70.12** |
-| Transformer-Only | 83.98 | 90.34 | 86.01 | 87.02 | **89.02** | **83.49** | 79.47 | 15.30 |
-| CNN-LSTM | 81.78 | 87.02 | 86.72 | 86.99 | 86.58 | 25.26 | 76.22 | 67.53 |
-| **CNN-Transformer** | **86.46** | **93.13** | **87.82** | **91.56** | 87.23 | 27.35 | 79.75 | 69.79 |
-
-**Key Observations:**
-1. **Closed-Set Identification:** Combining the 1D CNN stem with Transformer self-attention and positional encoding raises Rank-1 accuracy to **86.46%**, outperforming CNN-Only (`84.59%`), Transformer-Only (`83.98%`), and CNN-LSTM (`81.78%`).
-2. **Real Multi-Day Drift:** On recordings acquired on different calendar days (`Real: Multi-Day`), CNN-Only degrades sharply from `91.11%` (same-day) to `80.61%`, whereas the proposed CNN-Transformer retains **87.23%** (**+6.62 percentage points** higher than CNN-Only), confirming the benefit of inter-beat attention under real session variability.
-3. **Simulated Perturbations:** While Transformer-Only resists additive Gaussian noise better under 20 dB AWGN (`83.49%`), it collapses under simulated heart-rate warping (`14.58%` at $\times 0.9$, `15.30%` at $\times 1.1$). In contrast, CNN-based models preserve morphological time-scaling stability (`69.79%` for CNN-Transformer at $\times 1.1$).
+| EMA $\alpha$ | Threshold | Genuine Auth (%) | Genuine False Lock (%) | Intruder Lock Rate (%) | Time-to-Flag (s) | Time-to-Lock (s) | Post-Takeover Accept (%) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 0.20 | 0.321 | **95.23 ± 20.96** | **4.55 ± 20.95** | 84.09 | 6.34 ± 3.02 (p95=10.50) | 7.61 ± 3.67 (p95=12.35) | 35.80 |
+| **0.35** | 0.321 | 95.00 ± 21.06 | 4.77 ± 21.01 | 86.36 | 4.41 ± 2.25 (p95=7.00) | 5.32 ± 2.98 (p95=10.50) | 27.10 |
+| 0.50 | 0.321 | 94.77 ± 21.09 | 4.85 ± 21.08 | **87.50** | **3.74 ± 2.23** (p95=6.00) | **4.31 ± 2.55** (p95=7.00) | **23.41** |
 
 ---
 
-## IV. Limitations & Future Work
+## III. Key Findings & Limitations
 
-1. **Cohort & Session Intervals:** PhysioNet ECG-ID has 90 subjects (88 eligible for strict cross-recording splits; `Person_74` has 1 recording and `Person_13` failed QC on `rec_1`) with 20-second resting Lead-I recordings, of which 20 subjects span multiple calendar dates. Results reflect short-to-medium session shift rather than multi-year physiological aging.
-2. **Simulated vs. Real Physiological Stress:** Controlled noise, baseline wander, and heart-rate scaling perturbations are synthetic approximations of motion artifacts and exercise-induced drift, and are explicitly labeled as simulated.
-3. **Resting Single-Lead Scope:** Evaluation does not cover clinical arrhythmias or ambulatory multi-lead wearables, and the Streamlit dashboard replays recorded signals rather than interfacing with medical hardware.
-4. **Academic Prototype Disclaimer:** Not intended for clinical diagnosis or production security access control.
+1. **Importance of Parameter-Matched Baselines:** Under strict single-session 20 s enrolment (`~13` training sequences per subject), widening the 1D CNN (`CNN-Param-Matched`, 138.2K params) outperforms adding a Transformer block (`81.03%` vs. `76.20%`, $p = 0.0789$). However, CNN-Transformer consistently outperforms `Transformer-Only` (`+18.79%`) and `CNN-LSTM` (`+2.78%`), reduces open-set Rank-1 variance (`±2.90%` vs. `±9.51%`), and achieves the lowest verification EER on PTB (`2.50 ± 0.14%`).
+2. **True Open-Set Gap:** Removing train/test subject leakage exposes a sharp gap between closed-set verification (`~5–6%` EER) and unseen-impostor open-set rejection (`~26–29%` EER), showing that cosine softmax embeddings trained on single 20 s sessions need stronger metric-learning or multi-session enrolment for open-set deployment.
+3. **Cohort & Demo Scope:** ECG-ID includes 20 subjects spanning distinct calendar dates (`median=2` recordings) and PTB includes 14 healthy controls (`7` with distinct dates); longer multi-month ambulatory cohorts (e.g., off-the-person CYBHi) remain important future work. The Streamlit dashboard replays recorded PhysioNet/CSV signals for academic demonstration only.

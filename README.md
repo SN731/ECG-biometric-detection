@@ -118,36 +118,49 @@ Beats are **never** randomly split across train/val/test:
 
 ---
 
-## Measured Full-Cohort Results (CPU, 88 Cross-Session Subjects, 25 Epochs)
+## Measured Full-Cohort Multi-Seed Results (CPU, 3 Seeds: 42, 43, 44, Strictly Leak-Free)
 
-> **Dataset Eligibility Note:** Out of 90 subjects in PhysioNet ECG-ID, `Person_74` has only 1 recording in the official dataset and `Person_13` failed correlation QC (`r >= 0.70`) on `rec_1`, leaving **88 subjects** (`309` valid recordings, `7,556` beats, `1,817` unseen test sequences) for strict zero-leakage cross-recording evaluation.
+> **Zero-Leakage Protocol Note:**
+> - **Cross-Session (`cross_session`):** Model trains and validates strictly on Session 1 (`rec_0` split `[train | purge=2 | val]`). All later recordings (`rec_1+`) are 100% unseen until test/verification (`4,543` sequences on ECG-ID, `3,308` on PTB).
+> - **Subject-Disjoint Open-Set (`open_set`):** `62` known subjects trained on `rec_0`, `13` validation-unknown subjects for threshold calibration, and `13` completely unseen test-unknown subjects.
+> - **Dataset Eligibility:** On ECG-ID (`90` subjects), `Person_74` has 1 recording and `Person_13` failed `r >= 0.70` QC on `rec_1`, leaving **88 multi-recording subjects**. On PTB Healthy Controls, all **14 multi-visit subjects** (`42` recordings, `1000 Hz`, `82.63 min`) are used.
 
-| Model | Params | Size (MB) | Measured Epoch (s) | CPU Latency (ms/seq) | Rank-1 (%) | Rank-5 (%) | Verif EER (%) | AUROC | Open-Set EER (%) | Multi-Day Drift R1 (%) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `cnn_only` | 53,752 | 0.65 | 15.63 | 3.20 | 84.59 | 95.43 | 4.51 | 0.9870 | 4.12 | 80.61 |
-| `transformer_only` | 80,089 | 0.96 | 11.70 | 3.06 | 83.98 | 92.90 | 4.36 | 0.9839 | 3.12 | 89.02 |
-| `cnn_lstm` | 120,440 | 1.42 | 16.96 | 4.42 | 81.78 | 94.33 | 4.34 | 0.9850 | 3.92 | 86.58 |
-| `cnn_transformer` (`pos=False`) | 122,937 | 1.47 | 18.08 | 6.86 | 84.81 | 95.05 | 4.12 | 0.9837 | 3.56 | 84.73 |
-| `cnn_transformer` (`arcface`) | 122,849 | 1.47 | 18.96 | 5.81 | 81.84 | 94.99 | 4.63 | 0.9835 | 4.27 | 86.87 |
-| **`cnn_transformer` (Proposed)** | **122,937** | **1.47** | **17.21** | **5.28** | **86.46** | **94.44** | **4.54** | **0.9843** | **4.26** | **87.23** |
+### 1. Multi-Seed Summary (`results/tables/multiseed_summary.md`)
 
-### Reproduce Full Runs on CPU
+| Dataset | Protocol | Model | Params | Rank-1 (%) Mean ± SD | Verif EER (%) Mean ± SD | Multi-Day R1 (%) | Open-Set EER (%) | $p$ vs `cnn_param_matched` |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `ecgiddb` | `cross_session` | `transformer_only` | 46,617 | 57.41 ± 7.72 | 11.60 ± 3.14 | 40.19 ± 10.97 | N/A | 0.0276 |
+| `ecgiddb` | `cross_session` | `cnn_lstm` | 136,568 | 73.42 ± 1.45 | 6.22 ± 0.56 | 50.02 ± 0.72 | N/A | 0.0027 |
+| `ecgiddb` | `cross_session` | `cnn_only` | 103,160 | 76.93 ± 4.35 | 5.60 ± 0.41 | 60.46 ± 7.65 | N/A | 0.2113 |
+| `ecgiddb` | `cross_session` | **`cnn_param_matched`** | 138,216 | **81.03 ± 1.04** | **4.73 ± 0.13** | **67.74 ± 4.12** | N/A | — |
+| `ecgiddb` | `cross_session` | `cnn_transformer` | 138,873 | 76.20 ± 1.55 | 5.72 ± 0.33 | 59.47 ± 5.64 | N/A | 0.0789 |
+| `ecgiddb` | `open_set` | `cnn_only` | 101,470 | 73.95 ± 5.79 | 5.79 ± 1.07 | 57.99 ± 14.39 | **25.97 ± 4.46** | 0.5267 |
+| `ecgiddb` | `open_set` | `cnn_param_matched` | 136,526 | **76.60 ± 9.51** | **5.64 ± 1.86** | **64.09 ± 19.30** | 27.22 ± 7.66 | — |
+| `ecgiddb` | `open_set` | `cnn_transformer` | 137,183 | **76.60 ± 2.90** | 6.33 ± 2.79 | 60.02 ± 7.57 | 28.57 ± 11.20 | 0.9994 |
+| `ptbdb` | `cross_session` | `cnn_only` | 98,350 | 91.03 ± 2.20 | 3.00 ± 0.75 | 84.39 ± 3.83 | N/A | 0.5003 |
+| `ptbdb` | `cross_session` | `cnn_param_matched` | 133,406 | **92.16 ± 4.23** | 2.96 ± 0.94 | **86.64 ± 6.89** | N/A | — |
+| `ptbdb` | `cross_session` | `cnn_transformer` | 134,063 | 90.93 ± 2.22 | **2.50 ± 0.14** | 84.29 ± 3.91 | N/A | 0.6057 |
+
+### 2. Quantified Continuous Authentication (`results/tables/continuous_auth_benchmark.md`, $N = 88$ Subjects)
+
+| EMA $\alpha$ | Threshold | Genuine Auth (%) | Genuine False Lock (%) | Intruder Lock Rate (%) | Time-to-Flag (s) | Time-to-Lock (s) | Post-Takeover Accept (%) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 0.20 | 0.321 | 95.23 ± 20.96 | 4.55 ± 20.95 | 84.09 | 6.34 ± 3.02 (p95=10.50) | 7.61 ± 3.67 (p95=12.35) | 35.80 |
+| **0.35** | 0.321 | 95.00 ± 21.06 | 4.77 ± 21.01 | 86.36 | 4.41 ± 2.25 (p95=7.00) | 5.32 ± 2.98 (p95=10.50) | 27.10 |
+| 0.50 | 0.321 | 94.77 ± 21.09 | 4.85 ± 21.08 | **87.50** | 3.74 ± 2.23 (p95=6.00) | 4.31 ± 2.55 (p95=7.00) | 23.41 |
+
+### Reproduce All Multi-Seed Benchmarks & Tables on CPU
 ```powershell
-python train.py --config configs\default.yaml --model cnn_only
-python train.py --config configs\default.yaml --model transformer_only
-python train.py --config configs\default.yaml --model cnn_lstm
-python train.py --config configs\default.yaml --model cnn_transformer
-python train.py --config configs\default.yaml --model cnn_transformer --pos-enc false
-python train.py --config configs\default.yaml --model cnn_transformer --head arcface
-python tools\make_tables.py
+python data\download.py --dataset all
+python tools\run_experiments.py --seeds 42 43 44 --epochs 20
 ```
-If your laptop sleeps or shuts down mid-run, append `--resume` to continue from the last saved epoch checkpoint.
+If your laptop sleeps or shuts down mid-run, re-run `tools\run_experiments.py` (it automatically skips completed JSONs) or append `--resume` to `train.py`.
 
 ---
 
 ## Limitations
 
-1. **Modest Dataset Cohort:** ECG-ID has 90 subjects with 20-second resting recordings; only 20 subjects have recordings spanning $\ge 2$ calendar dates (`median=2` recordings/subject). Cross-recording results represent short-to-medium session shift rather than multi-year physiological drift.
+1. **Modest Dataset Cohort:** ECG-ID has 90 subjects (88 multi-recording eligible) with 20-second resting recordings (20 subjects span $\ge 2$ calendar dates); PTB adds 14 healthy controls (7 spanning $\ge 2$ dates). Results reflect short-to-medium session shift rather than multi-year physiological aging.
 2. **Simulated vs. Real Drift:** Additive Gaussian noise, baseline wander, and heart-rate scaling are controlled synthetic approximations and are explicitly labeled `Sim:` in tables.
-3. **CPU-Only Training Budget:** Models are kept compact (~49K–118K parameters) to fit 7.73 GB RAM and CPU execution without GPU acceleration.
+3. **CPU-Only Training Budget:** Models are kept compact (~47K–139K parameters) to fit 7.73 GB RAM and CPU execution without GPU acceleration.
 4. **Demo Scope:** The Streamlit dashboard replays recorded PhysioNet or uploaded CSV data; it is not connected to live ECG hardware and makes no clinical or security-grade guarantees.

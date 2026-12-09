@@ -19,6 +19,7 @@ class BeatConvEncoder(nn.Module):
         depth: int = 3,
         out_dim: int = 64,
         dropout: float = 0.2,
+        max_channels: int = 128,
     ) -> None:
         super().__init__()
         if depth < 1 or depth > 5:
@@ -39,7 +40,7 @@ class BeatConvEncoder(nn.Module):
             if dropout > 0:
                 layers.append(nn.Dropout(dropout * 0.5))
             in_ch = ch
-            ch = min(ch * 2, 128)
+            ch = min(ch * 2, max_channels)
 
         self.conv = nn.Sequential(*layers)
         self.pool = nn.AdaptiveAvgPool1d(1)
@@ -58,10 +59,11 @@ class BeatConvEncoder(nn.Module):
 
 
 class SinusoidalPositionalEncoding(nn.Module):
-    """Standard deterministic sinusoidal positional encoding over beat sequence index."""
+    """Scaled deterministic sinusoidal positional encoding over beat sequence index."""
 
-    def __init__(self, d_model: int, max_len: int = 128) -> None:
+    def __init__(self, d_model: int, max_len: int = 128, scale: float = 0.1) -> None:
         super().__init__()
+        self.scale = float(scale)
         pe = torch.zeros(max_len, d_model, dtype=torch.float32)
         position = torch.arange(0, max_len, dtype=torch.float32).unsqueeze(1)
         div_term = torch.exp(
@@ -73,7 +75,7 @@ class SinusoidalPositionalEncoding(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         seq_len = x.size(1)
-        return x + self.pe[:, :seq_len, :]
+        return x + self.scale * self.pe[:, :seq_len, :]
 
 
 class AttentionPooling(nn.Module):
@@ -125,7 +127,8 @@ class ClassifierHead(nn.Module):
     def forward(self, emb: torch.Tensor, labels: Optional[torch.Tensor] = None) -> torch.Tensor:
         """Compute logits from L2-normalized embeddings `(B, embed_dim)`."""
         if self.head_type == "softmax":
-            return self.fc(emb)
+            # Scale unit-norm embeddings so CrossEntropy temperature is well-conditioned
+            return self.fc(emb * 8.0)
 
         w_norm = F.normalize(self.weight, p=2, dim=-1)
         cosine = F.linear(emb, w_norm).clamp(-1.0 + 1e-6, 1.0 - 1e-6)

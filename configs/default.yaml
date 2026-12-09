@@ -24,12 +24,12 @@ data:
   open_set_val_unknown_ratio: 0.15
 
 model:
-  name: "cnn_transformer" # cnn_only | transformer_only | cnn_lstm | cnn_transformer
-  cnn_depth: 3            # Number of 1D conv blocks in beat encoder (2, 3, or 4)
+  name: "cnn_transformer" # cnn_only | cnn_param_matched | transformer_only | cnn_lstm | cnn_transformer
+  cnn_depth: 4            # Number of 1D conv blocks in beat encoder (2, 3, or 4)
   cnn_channels: 32        # Base CNN channels (kept small for CPU efficiency)
   d_model: 64             # Beat embedding / Transformer hidden dimension
   nhead: 4                # Multi-head self-attention heads
-  num_layers: 2           # Transformer encoder layers (or LSTM layers)
+  num_layers: 1           # Transformer encoder layers (or LSTM layers)
   dim_feedforward: 128    # Transformer FFN hidden dim
   dropout: 0.2
   embed_dim: 64           # Final L2-normalized biometric embedding dimension

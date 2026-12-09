@@ -1,0 +1,58 @@
+# Secondary generalization dataset: PhysioNet PTB Diagnostic ECG (Healthy Controls)
+seed: 42
+
+system:
+  num_threads: 4
+  num_workers: 0
+
+data:
+  dataset: "ptbdb"
+  protocol: "cross_session"
+  raw_dir: "data/raw/ptbdb"
+  processed_dir: "data/processed"
+  max_subjects: null
+  target_fs: 250
+  lead_index: 0           # Standard Einthoven Lead I
+  bandpass_low: 0.5
+  bandpass_high: 40.0
+  notch_freq: null
+  beat_before_ms: 280.0
+  beat_after_ms: 440.0
+  seq_len: 5
+  seq_stride: 1
+  purge_gap_beats: 2
+  open_set_known_ratio: 0.70
+  open_set_val_unknown_ratio: 0.15
+
+model:
+  name: "cnn_transformer"
+  cnn_depth: 4
+  cnn_channels: 32
+  d_model: 64
+  nhead: 4
+  num_layers: 1
+  dim_feedforward: 128
+  dropout: 0.2
+  embed_dim: 64
+  use_pos_encoding: true
+  head_type: "softmax"
+  arcface_scale: 16.0
+  arcface_margin: 0.25
+
+train:
+  batch_size: 32
+  epochs: 25
+  lr: 0.001
+  weight_decay: 0.0001
+  early_stopping_patience: 6
+  use_class_balanced_sampler: true
+  eval_every_epoch: true
+  checkpoint_dir: "results/checkpoints"
+  results_dir: "results/runs"
+
+eval:
+  drift_snr_levels: [20.0, 15.0, 10.0]
+  drift_baseline_amp: 0.35
+  drift_hr_scales: [0.9, 1.1]
+  latency_warmup: 10
+  latency_iters: 100

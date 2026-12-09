@@ -33,6 +33,17 @@ def build_model(cfg: Dict[str, Any], num_classes: int) -> nn.Module:
             dropout=float(mcfg.get("dropout", 0.2)),
             **common_head,
         )
+    if name == "cnn_param_matched":
+        return CNNOnlyClassifier(
+            num_classes=num_classes,
+            cnn_channels=40,
+            cnn_depth=4,
+            max_channels=144,
+            d_model=88,
+            embed_dim=int(mcfg.get("embed_dim", 64)),
+            dropout=float(mcfg.get("dropout", 0.2)),
+            **common_head,
+        )
     if name == "transformer_only":
         return TransformerOnlyClassifier(
             num_classes=num_classes,

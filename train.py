@@ -1,9 +1,9 @@
-"""CPU-friendly training script with epoch checkpointing, resume, early stopping, and evaluation.
+"""CPU-friendly training script with epoch checkpointing, resume, early stopping, and leak-free evaluation.
 
 Usage (Windows PowerShell):
-    .venv\\Scripts\\python.exe train.py --config configs/smoke.yaml --smoke
-    .venv\\Scripts\\python.exe train.py --config configs/default.yaml --model cnn_transformer
-    .venv\\Scripts\\python.exe train.py --config configs/default.yaml --model cnn_transformer --resume
+    .venv\\Scripts\\python.exe train.py --config configs/default.yaml --protocol cross_session --model cnn_transformer --seed 42
+    .venv\\Scripts\\python.exe train.py --config configs/default.yaml --protocol open_set --model cnn_transformer --seed 42
+    .venv\\Scripts\\python.exe train.py --config configs/ptb.yaml --protocol cross_session --model cnn_transformer --seed 42
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-# Ensure repo root is importable when executed as a script
 ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -48,7 +47,14 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train ECG Biometric Recognition models on CPU.")
     parser.add_argument("--config", type=str, default="configs/default.yaml")
     parser.add_argument("--run-name", type=str, default=None)
-    parser.add_argument("--model", type=str, default=None, help="cnn_only | transformer_only | cnn_lstm | cnn_transformer")
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="cnn_only | cnn_param_matched | transformer_only | cnn_lstm | cnn_transformer",
+    )
+    parser.add_argument("--protocol", type=str, default=None, choices=["closed_set", "cross_session", "open_set"])
+    parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--seq-len", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
@@ -69,6 +75,12 @@ def apply_cli_overrides(cfg: Dict[str, Any], args: argparse.Namespace) -> Dict[s
     if args.smoke:
         cfg["data"]["max_subjects"] = cfg["data"].get("max_subjects") or 12
         cfg["train"]["epochs"] = 2
+    if args.seed is not None:
+        cfg["seed"] = int(args.seed)
+    if args.protocol is not None:
+        cfg["data"]["protocol"] = args.protocol
+    else:
+        cfg["data"].setdefault("protocol", "cross_session")
     if args.max_subjects is not None:
         cfg["data"]["max_subjects"] = args.max_subjects
     if args.model is not None:
@@ -97,13 +109,13 @@ def default_run_name(cfg: Dict[str, Any], is_smoke: bool) -> str:
     d = cfg["data"]
     pos_tag = "pos1" if m.get("use_pos_encoding", True) else "pos0"
     parts = [
+        d["dataset"],
+        d.get("protocol", "cross_session"),
         m["name"],
         f"N{d['seq_len']}",
         m.get("head_type", "softmax"),
         pos_tag,
-        f"cnn{m.get('cnn_depth', 3)}",
-        f"L{m.get('num_layers', 2)}",
-        f"H{m.get('nhead', 4)}",
+        f"s{cfg['seed']}",
     ]
     if is_smoke or d.get("max_subjects"):
         parts.append(f"sub{d.get('max_subjects')}")
@@ -147,7 +159,8 @@ def main() -> None:
     last_ckpt_path = ckpt_dir / "last_checkpoint.pt"
     best_ckpt_path = ckpt_dir / "best_checkpoint.pt"
 
-    print(f"[train] Run: {run_name} | CPU threads: {threads} | Seed: {cfg['seed']}")
+    protocol = cfg["data"].get("protocol", "cross_session")
+    print(f"[train] Run: {run_name} | Protocol: {protocol} | CPU threads: {threads} | Seed: {cfg['seed']}")
     items, cache_summary = build_or_load_cache(cfg)
     print(f"[data] Cache ready: {cache_summary}")
 
@@ -159,6 +172,7 @@ def main() -> None:
         open_set_known_ratio=float(cfg["data"]["open_set_known_ratio"]),
         open_set_val_unknown_ratio=float(cfg["data"]["open_set_val_unknown_ratio"]),
         seed=int(cfg["seed"]),
+        protocol=protocol,
     )
 
     X_train, y_train, _ = splits["train"]
@@ -166,8 +180,8 @@ def main() -> None:
     X_test, y_test, _ = splits["test"]
     num_classes = int(splits["num_classes"])
     print(
-        f"[splits] Classes={num_classes} | Train={len(y_train)} | Val={len(y_val)} | Test={len(y_test)} "
-        f"(recording/session-wise, zero random beat leakage)"
+        f"[splits] Protocol={protocol} | Classes={num_classes} | Train={len(y_train)} | Val={len(y_val)} | Test={len(y_test)} "
+        f"(zero recording overlap)"
     )
 
     train_ds = ECGSequenceDataset(X_train, y_train)
@@ -287,7 +301,6 @@ def main() -> None:
             print(f"[train] Early stopping triggered at epoch {epoch} (patience={patience}).")
             break
 
-    # Load best weights for final evaluation
     if best_ckpt_path.exists():
         load_checkpoint(best_ckpt_path, model)
 
@@ -324,12 +337,14 @@ def main() -> None:
     viz_path = results_dir / f"{run_name}_viz.npz"
     np.savez_compressed(viz_path, **viz_artifacts)
 
+    os_eer = eval_results["open_set"].get("eer_percent")
+    os_str = f" | Open-Set EER: {os_eer:.2f}%" if os_eer is not None else ""
     print(
         f"\n[done] Saved results JSON -> {json_path}\n"
         f"  Closed-Set Rank-1 : {eval_results['closed_set']['rank1_percent']:.2f}%\n"
         f"  Closed-Set Rank-5 : {eval_results['closed_set']['rank5_percent']:.2f}%\n"
         f"  Verification EER  : {eval_results['verification']['eer_percent']:.2f}% "
-        f"(AUROC={eval_results['verification']['auroc']:.4f})\n"
+        f"(AUROC={eval_results['verification']['auroc']:.4f}){os_str}\n"
         f"  CPU Latency       : {eval_results['cpu_latency']['ms_per_sequence']:.2f} ms/seq "
         f"({eval_results['cpu_latency']['ms_per_beat']:.2f} ms/beat)"
     )

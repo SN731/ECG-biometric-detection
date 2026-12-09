@@ -50,10 +50,14 @@ def discover_checkpoints() -> list[Path]:
 
 
 def load_eer_threshold_from_runs() -> float:
-    runs = sorted(Path("results/runs").glob("*cnn_transformer*.json")) or sorted(Path("results/runs").glob("*.json"))
+    runs = (
+        sorted(Path("results/runs").glob("ecgiddb_cross_session_cnn_transformer*.json"))
+        or sorted(Path("results/runs").glob("*cnn_transformer*.json"))
+        or sorted(Path("results/runs").glob("*.json"))
+    )
     if runs:
         try:
-            data = json.loads(runs[-1].read_text(encoding="utf-8"))
+            data = json.loads(runs[0].read_text(encoding="utf-8"))
             thr = data.get("verification", {}).get("eer_threshold")
             if thr is not None:
                 return float(thr)
