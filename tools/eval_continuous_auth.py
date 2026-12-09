@@ -1,12 +1,13 @@
 """Quantified Continuous Authentication & Intruder-Takeover Benchmark (Part B).
 
-Evaluates sliding-window ContinuousAuthenticator across ALL multi-recording subjects
-on strictly unseen probe recordings (`rec_2` genuine + paired impostor takeover),
-sweeping EMA smoothing alpha values and reporting:
-  - Genuine Session Time-in-Authenticated (%), False Lock Rate (%)
-  - Intruder Flag Rate (%), Lock Rate (%)
-  - Time-to-Flag (s) and Time-to-Lock (s): mean, std, median, p95
-  - Post-Takeover False Accept Window Rate (%)
+Strict zero-leakage protocol (Phase A.1):
+  - Subjects with >= 3 recordings (`rec_0`, `rec_1`, `rec_2+`) are selected.
+  - `rec_0`: Enrollment only (builds enrolled template).
+  - `rec_1`: Threshold calibration ONLY (computes genuine vs cross-subject impostor
+    cosine similarities on `rec_1` to select EER operating threshold `tau_cal`).
+  - `rec_2+`: Strictly unseen evaluation ONLY (genuine stream stability + paired
+    intruder takeover test using `rec_2+` streams).
+  - Evaluates across >= 3 seed checkpoints and reports mean +/- SD across seeds.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -26,15 +27,18 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src.continuous_auth import ContinuousAuthenticator
-from src.dataset import _natural_sort_key
+from src.dataset import _natural_sort_key, beats_to_sequences
+from src.evaluate import compute_eer_roc_det
 from src.models import build_model
+from src.preprocess import preprocess_recording
 from src.utils import configure_cpu
 
 
 def _summary_stats(vals: List[float]) -> Dict[str, Any]:
-    if not vals:
+    clean = [float(v) for v in vals if v is not None and np.isfinite(float(v))]
+    if not clean:
         return {"n": 0, "mean": None, "std": None, "median": None, "p95": None}
-    arr = np.asarray(vals, dtype=np.float64)
+    arr = np.asarray(clean, dtype=np.float64)
     return {
         "n": int(arr.size),
         "mean": float(np.mean(arr)),
@@ -44,47 +48,102 @@ def _summary_stats(vals: List[float]) -> Dict[str, Any]:
     }
 
 
-def load_subject_pairs(raw_dir: Path, max_subjects: int | None = None) -> List[Dict[str, Any]]:
+def load_multi_visit_subjects(raw_dir: Path, max_subjects: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Load subjects with >= 3 recordings (`rec_0` enroll, `rec_1` calibrate, `rec_2+` test)."""
     by_sub: Dict[str, List[Path]] = {}
     for hea in sorted(raw_dir.rglob("*.hea"), key=lambda p: _natural_sort_key(str(p))):
         by_sub.setdefault(hea.parent.name, []).append(hea)
 
-    pairs = []
+    subjects_data = []
     for sub in sorted(by_sub.keys(), key=_natural_sort_key):
         recs = sorted(by_sub[sub], key=lambda p: _natural_sort_key(p.stem))
-        if len(recs) < 2:
+        if len(recs) < 3:
             continue
-        r0 = wfdb.rdrecord(str(recs[0].with_suffix("")))
-        r1 = wfdb.rdrecord(str(recs[1].with_suffix("")))
-        pairs.append(
+        rec_signals = []
+        fs_val = 500.0
+        for rec_hea in recs:
+            rec = wfdb.rdrecord(str(rec_hea.with_suffix("")), channels=[0])
+            fs_val = float(rec.fs)
+            rec_signals.append(rec.p_signal[:, 0].astype(np.float32))
+
+        subjects_data.append(
             {
                 "subject": sub,
-                "fs": float(r0.fs),
-                "enroll_sig": r0.p_signal[:, 0].astype(np.float32),
-                "probe_sig": r1.p_signal[:, 0].astype(np.float32),
+                "fs": fs_val,
+                "enroll_sig": rec_signals[0],  # rec_0
+                "calib_sig": rec_signals[1],  # rec_1
+                "test_sigs": rec_signals[2:],  # rec_2+
             }
         )
-        if max_subjects is not None and len(pairs) >= max_subjects:
+        if max_subjects is not None and len(subjects_data) >= max_subjects:
             break
-    return pairs
+    return subjects_data
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Benchmark Continuous Authentication & Intruder Takeover.")
-    parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--raw-dir", type=Path, default=Path("data/raw/ecgiddb"))
-    parser.add_argument("--threshold", type=float, default=None, help="Override verification threshold (e.g. val EER operating point).")
-    parser.add_argument("--eval-json", type=Path, default=None, help="Optional run JSON to pull eer_threshold automatically.")
-    parser.add_argument("--alphas", type=float, nargs="+", default=[0.20, 0.35, 0.50])
-    parser.add_argument("--uncertain-margin", type=float, default=0.08)
-    parser.add_argument("--window-sec", type=float, default=6.0)
-    parser.add_argument("--step-sec", type=float, default=1.0)
-    parser.add_argument("--max-subjects", type=int, default=None)
-    parser.add_argument("--out-json", type=Path, default=Path("results/runs/continuous_auth_benchmark.json"))
-    args = parser.parse_args()
+@torch.no_grad()
+def calibrate_threshold_on_rec1(
+    model: torch.nn.Module,
+    subjects_data: List[Dict[str, Any]],
+    dcfg: Dict[str, Any],
+) -> Tuple[float, Dict[str, np.ndarray]]:
+    """Build templates from `rec_0` and calibrate EER threshold strictly on `rec_1`."""
+    seq_len = int(dcfg["seq_len"])
+    target_fs = float(dcfg["target_fs"])
+    bp_low = float(dcfg["bandpass_low"])
+    bp_high = float(dcfg["bandpass_high"])
+    notch = dcfg.get("notch_freq")
+    b_ms = float(dcfg["beat_before_ms"])
+    a_ms = float(dcfg["beat_after_ms"])
 
-    configure_cpu(4)
-    ckpt = torch.load(str(args.checkpoint), map_location="cpu", weights_only=False)
+    templates: Dict[str, np.ndarray] = {}
+    calib_embs: Dict[str, np.ndarray] = {}
+
+    for item in subjects_data:
+        sub = item["subject"]
+        _, _, enr_beats, _ = preprocess_recording(
+            item["enroll_sig"], item["fs"], target_fs, bp_low, bp_high, notch, b_ms, a_ms
+        )
+        _, _, cal_beats, _ = preprocess_recording(
+            item["calib_sig"], item["fs"], target_fs, bp_low, bp_high, notch, b_ms, a_ms
+        )
+        if enr_beats.shape[0] == 0 or cal_beats.shape[0] == 0:
+            continue
+
+        enr_seqs = beats_to_sequences(enr_beats, seq_len=seq_len, stride=1, pad_short=True)
+        cal_seqs = beats_to_sequences(cal_beats, seq_len=seq_len, stride=1, pad_short=True)
+
+        e_out = model(torch.from_numpy(enr_seqs))["embedding"].cpu().numpy()
+        mean_e = np.mean(e_out, axis=0)
+        templates[sub] = (mean_e / (float(np.linalg.norm(mean_e)) + 1e-8)).astype(np.float32)
+        calib_embs[sub] = model(torch.from_numpy(cal_seqs))["embedding"].cpu().numpy()
+
+    valid_subs = sorted(templates.keys())
+    if len(valid_subs) < 2:
+        raise RuntimeError("Need >= 2 subjects with valid rec_0 and rec_1 for calibration.")
+
+    t_mat = np.stack([templates[s] for s in valid_subs], axis=0)
+    gen_scores: List[float] = []
+    imp_scores: List[float] = []
+    for idx, sub in enumerate(valid_subs):
+        sims = calib_embs[sub] @ t_mat.T
+        gen_scores.extend(sims[:, idx].tolist())
+        other_cols = [c for c in range(len(valid_subs)) if c != idx]
+        imp_scores.extend(sims[:, other_cols].ravel().tolist())
+
+    eer_info = compute_eer_roc_det(np.asarray(gen_scores), np.asarray(imp_scores))
+    return float(eer_info["eer_threshold"]), templates
+
+
+def evaluate_single_checkpoint(
+    ckpt_path: Path,
+    subjects_data: List[Dict[str, Any]],
+    alphas: List[float],
+    uncertain_margin: float,
+    window_sec: float,
+    step_sec: float,
+) -> Dict[str, Any]:
+    """Evaluate one trained checkpoint using rec_0 enroll, rec_1 calibrate, rec_2+ test."""
+    ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
     cfg = ckpt["config"]
     extra = ckpt.get("extra", {})
     id_to_sub = ckpt.get("id_to_sub") or extra.get("id_to_sub") or {}
@@ -95,24 +154,14 @@ def main() -> None:
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
 
-    threshold = args.threshold
-    if threshold is None and args.eval_json and args.eval_json.exists():
-        run_data = json.loads(args.eval_json.read_text(encoding="utf-8"))
-        threshold = float(run_data["verification"]["eer_threshold"])
-    if threshold is None:
-        threshold = 0.45
-
-    pairs = load_subject_pairs(args.raw_dir, max_subjects=args.max_subjects)
-    if len(pairs) < 2:
-        raise RuntimeError("Need at least 2 multi-recording subjects for genuine/intruder continuous-auth benchmark.")
-
     dcfg = cfg["data"]
-    alpha_results: List[Dict[str, Any]] = []
+    calibrated_thr, _ = calibrate_threshold_on_rec1(model, subjects_data, dcfg)
+    seed_val = int(cfg.get("seed", 42))
 
-    for alpha in args.alphas:
+    alpha_outputs: Dict[float, Dict[str, Any]] = {}
+    for alpha in alphas:
         gen_auth_rates: List[float] = []
         gen_false_lock_rates: List[float] = []
-        gen_mean_trust: List[float] = []
         time_to_flag_list: List[float] = []
         time_to_lock_list: List[float] = []
         post_takeover_accept_rates: List[float] = []
@@ -120,8 +169,8 @@ def main() -> None:
         n_locked = 0
         n_trials = 0
 
-        for i, item in enumerate(pairs):
-            intruder = pairs[(i + len(pairs) // 2) % len(pairs)]
+        for i, item in enumerate(subjects_data):
+            intruder = subjects_data[(i + len(subjects_data) // 2) % len(subjects_data)]
             auth = ContinuousAuthenticator(
                 model=model,
                 seq_len=int(dcfg["seq_len"]),
@@ -131,31 +180,32 @@ def main() -> None:
                 notch_freq=dcfg.get("notch_freq"),
                 beat_before_ms=float(dcfg["beat_before_ms"]),
                 beat_after_ms=float(dcfg["beat_after_ms"]),
-                threshold=float(threshold),
-                uncertain_margin=float(args.uncertain_margin),
+                threshold=calibrated_thr,
+                uncertain_margin=uncertain_margin,
                 ema_alpha=float(alpha),
                 id_to_sub=id_to_sub,
             )
             try:
                 auth.enroll(item["enroll_sig"], orig_fs=item["fs"], subject_name=item["subject"])
-                # 1. Genuine unseen session stream
+                gen_stream = np.concatenate(item["test_sigs"], axis=0)
+                imp_stream = intruder["test_sigs"][0]
+
                 gen_res = auth.evaluate_stream(
-                    item["probe_sig"], orig_fs=item["fs"], window_sec=args.window_sec, step_sec=args.step_sec
+                    gen_stream, orig_fs=item["fs"], window_sec=window_sec, step_sec=step_sec
                 )
                 tl = gen_res["timeline"]
                 if not tl:
                     continue
                 gen_auth_rates.append(float(np.mean([d.state == "Authenticated" for d in tl]) * 100.0))
                 gen_false_lock_rates.append(float(np.mean([d.state == "Locked" for d in tl]) * 100.0))
-                gen_mean_trust.append(float(np.mean([d.trust_score for d in tl])))
 
-                # 2. Genuine -> Intruder takeover stream
+                # Genuine rec_2+ -> Intruder rec_2+ takeover
                 takeover_res = auth.simulate_intruder_takeover(
-                    item["probe_sig"],
-                    intruder["probe_sig"],
+                    item["test_sigs"][0],
+                    imp_stream,
                     orig_fs=item["fs"],
-                    window_sec=args.window_sec,
-                    step_sec=args.step_sec,
+                    window_sec=window_sec,
+                    step_sec=step_sec,
                 )
                 n_trials += 1
                 if takeover_res["time_to_flag_sec"] is not None:
@@ -173,34 +223,111 @@ def main() -> None:
             except Exception:
                 continue
 
-        blk = {
-            "ema_alpha": float(alpha),
-            "threshold": float(threshold),
-            "uncertain_margin": float(args.uncertain_margin),
-            "n_subjects_evaluated": int(n_trials),
-            "genuine_authenticated_percent": _summary_stats(gen_auth_rates),
-            "genuine_false_lock_percent": _summary_stats(gen_false_lock_rates),
-            "genuine_mean_trust": _summary_stats(gen_mean_trust),
+        alpha_outputs[float(alpha)] = {
+            "seed": seed_val,
+            "checkpoint": str(ckpt_path),
+            "calibrated_threshold_rec1": calibrated_thr,
+            "n_subjects_evaluated": n_trials,
+            "genuine_authenticated_percent": float(np.mean(gen_auth_rates)) if gen_auth_rates else None,
+            "genuine_false_lock_percent": (
+                float(np.mean(gen_false_lock_rates)) if gen_false_lock_rates else None
+            ),
             "intruder_flag_rate_percent": float(100.0 * n_flagged / max(1, n_trials)),
             "intruder_lock_rate_percent": float(100.0 * n_locked / max(1, n_trials)),
-            "time_to_flag_sec": _summary_stats(time_to_flag_list),
-            "time_to_lock_sec": _summary_stats(time_to_lock_list),
-            "post_takeover_false_accept_percent": _summary_stats(post_takeover_accept_rates),
+            "time_to_flag_mean_sec": float(np.mean(time_to_flag_list)) if time_to_flag_list else None,
+            "time_to_lock_mean_sec": float(np.mean(time_to_lock_list)) if time_to_lock_list else None,
+            "post_takeover_false_accept_percent": (
+                float(np.mean(post_takeover_accept_rates)) if post_takeover_accept_rates else None
+            ),
         }
-        alpha_results.append(blk)
+    return {"seed": seed_val, "threshold_rec1": calibrated_thr, "by_alpha": alpha_outputs}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Multi-seed rec_1->rec_2+ Continuous Authentication benchmark."
+    )
+    parser.add_argument(
+        "--checkpoints", type=Path, nargs="+", required=True, help="List of >=3 seed checkpoints."
+    )
+    parser.add_argument("--raw-dir", type=Path, default=Path("data/raw/ecgiddb"))
+    parser.add_argument("--alphas", type=float, nargs="+", default=[0.20, 0.35, 0.50])
+    parser.add_argument("--uncertain-margin", type=float, default=0.08)
+    parser.add_argument("--window-sec", type=float, default=6.0)
+    parser.add_argument("--step-sec", type=float, default=1.0)
+    parser.add_argument("--max-subjects", type=int, default=None)
+    parser.add_argument("--out-json", type=Path, default=Path("results/runs/continuous_auth_benchmark.json"))
+    args = parser.parse_args()
+
+    configure_cpu(4)
+    subjects_data = load_multi_visit_subjects(args.raw_dir, max_subjects=args.max_subjects)
+    if len(subjects_data) < 2:
+        raise RuntimeError("Need >= 2 subjects with >= 3 recordings (rec_0, rec_1, rec_2+).")
+
+    print(
+        f"[cont_auth] Loaded {len(subjects_data)} subjects with >=3 recordings (enroll=rec_0, cal=rec_1, test=rec_2+)"
+    )
+    per_seed_runs = []
+    for ckpt_p in args.checkpoints:
+        res = evaluate_single_checkpoint(
+            ckpt_p,
+            subjects_data,
+            alphas=args.alphas,
+            uncertain_margin=args.uncertain_margin,
+            window_sec=args.window_sec,
+            step_sec=args.step_sec,
+        )
+        per_seed_runs.append(res)
+        print(f"  seed={res['seed']} | rec_1 calibrated threshold={res['threshold_rec1']:.4f}")
+
+    # Aggregate across seeds (mean +/- SD)
+    aggregated_results = []
+    for alpha in args.alphas:
+        seed_rows = [r["by_alpha"][float(alpha)] for r in per_seed_runs]
+        agg = {
+            "ema_alpha": float(alpha),
+            "n_seeds": len(seed_rows),
+            "n_subjects_evaluated": int(np.mean([sr["n_subjects_evaluated"] for sr in seed_rows])),
+            "calibrated_threshold_rec1": _summary_stats(
+                [sr["calibrated_threshold_rec1"] for sr in seed_rows]
+            ),
+            "genuine_authenticated_percent": _summary_stats(
+                [sr["genuine_authenticated_percent"] for sr in seed_rows]
+            ),
+            "genuine_false_lock_percent": _summary_stats(
+                [sr["genuine_false_lock_percent"] for sr in seed_rows]
+            ),
+            "intruder_flag_rate_percent": _summary_stats(
+                [sr["intruder_flag_rate_percent"] for sr in seed_rows]
+            ),
+            "intruder_lock_rate_percent": _summary_stats(
+                [sr["intruder_lock_rate_percent"] for sr in seed_rows]
+            ),
+            "time_to_flag_sec": _summary_stats([sr["time_to_flag_mean_sec"] for sr in seed_rows]),
+            "time_to_lock_sec": _summary_stats([sr["time_to_lock_mean_sec"] for sr in seed_rows]),
+            "post_takeover_false_accept_percent": _summary_stats(
+                [sr["post_takeover_false_accept_percent"] for sr in seed_rows]
+            ),
+            "per_seed": seed_rows,
+        }
+        aggregated_results.append(agg)
         print(
-            f"[cont_auth] alpha={alpha:.2f} | N={n_trials} | GenuineAuth={blk['genuine_authenticated_percent']['mean']:.1f}% "
-            f"| FalseLock={blk['genuine_false_lock_percent']['mean']:.1f}% | LockRate={blk['intruder_lock_rate_percent']:.1f}% "
-            f"| TimeToFlag={blk['time_to_flag_sec']['mean']}s | TimeToLock={blk['time_to_lock_sec']['mean']}s"
+            f"[cont_auth] alpha={alpha:.2f} (seeds={len(seed_rows)}) | "
+            f"GenuineAuth={agg['genuine_authenticated_percent']['mean']:.2f}+/-{agg['genuine_authenticated_percent']['std']:.2f}% | "
+            f"FalseLock={agg['genuine_false_lock_percent']['mean']:.2f}+/-{agg['genuine_false_lock_percent']['std']:.2f}% | "
+            f"LockRate={agg['intruder_lock_rate_percent']['mean']:.2f}+/-{agg['intruder_lock_rate_percent']['std']:.2f}% | "
+            f"TimeToLock={agg['time_to_lock_sec']['mean']:.2f}+/-{agg['time_to_lock_sec']['std']:.2f}s"
         )
 
     payload = {
-        "checkpoint": str(args.checkpoint),
+        "protocol": "enroll_rec0_calibrate_rec1_test_rec2plus",
         "raw_dir": str(args.raw_dir),
+        "n_multi_visit_subjects": len(subjects_data),
+        "n_checkpoints": len(args.checkpoints),
         "window_sec": float(args.window_sec),
         "step_sec": float(args.step_sec),
-        "threshold": float(threshold),
-        "results": alpha_results,
+        "uncertain_margin": float(args.uncertain_margin),
+        "results": aggregated_results,
     }
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
