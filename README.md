@@ -118,36 +118,37 @@ Beats are **never** randomly split across train/val/test:
 
 ---
 
-## Measured Full-Cohort Multi-Seed Results (CPU, 3 Seeds: 42, 43, 44, Strictly Leak-Free)
+## Measured Phase A Multi-Seed Results (CPU, 5 Seeds Cross-Session & 5×3 Open-Set, Strictly Leak-Free)
 
-> **Zero-Leakage Protocol Note:**
+> **Zero-Leakage & Pre-Registration Status Note:**
+> - **Pre-Registration Status (`docs/PREREGISTRATION.md`):** On default Phase A runs (`N=5`, single-session enrolment, `20` epochs, no augmentation), the pre-registered criterion (**Hybrid CNN-Transformer beating Parameter-Matched CNN on both ECG-ID Rank-1 and EER**) is **NOT met** (`75.34%` vs `80.43%`, `p_holm=0.0332`; `5.80%` vs `4.83%` EER, `p_holm=0.0105`). Measured CPU inference latency of `cnn_transformer` across 5 seeds is **`2.62 ± 0.09 ms/seq`** (`~0.52 ms/beat`).
 > - **Cross-Session (`cross_session`):** Model trains and validates strictly on Session 1 (`rec_0` split `[train | purge=2 | val]`). All later recordings (`rec_1+`) are 100% unseen until test/verification (`4,543` sequences on ECG-ID, `3,308` on PTB).
-> - **Subject-Disjoint Open-Set (`open_set`):** `62` known subjects trained on `rec_0`, `13` validation-unknown subjects for threshold calibration, and `13` completely unseen test-unknown subjects.
+> - **Subject-Disjoint Open-Set (`open_set`):** 5 fixed partitions (`experiments/splits/open_set_k{0..4}.json`, ~53 known / ~18 val-unknown / ~17 test-unknown subjects) × 3 seeds = 15 runs per model.
 > - **Dataset Eligibility:** On ECG-ID (`90` subjects), `Person_74` has 1 recording and `Person_13` failed `r >= 0.70` QC on `rec_1`, leaving **88 multi-recording subjects**. On PTB Healthy Controls, all **14 multi-visit subjects** (`42` recordings, `1000 Hz`, `82.63 min`) are used.
 
 ### 1. Multi-Seed Summary (`results/tables/multiseed_summary.md`)
 
-| Dataset | Protocol | Model | Params | Rank-1 (%) Mean ± SD | Verif EER (%) Mean ± SD | Multi-Day R1 (%) | Open-Set EER (%) | $p$ vs `cnn_param_matched` |
-| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `ecgiddb` | `cross_session` | `transformer_only` | 46,617 | 57.41 ± 7.72 | 11.60 ± 3.14 | 40.19 ± 10.97 | N/A | 0.0276 |
-| `ecgiddb` | `cross_session` | `cnn_lstm` | 136,568 | 73.42 ± 1.45 | 6.22 ± 0.56 | 50.02 ± 0.72 | N/A | 0.0027 |
-| `ecgiddb` | `cross_session` | `cnn_only` | 103,160 | 76.93 ± 4.35 | 5.60 ± 0.41 | 60.46 ± 7.65 | N/A | 0.2113 |
-| `ecgiddb` | `cross_session` | **`cnn_param_matched`** | 138,216 | **81.03 ± 1.04** | **4.73 ± 0.13** | **67.74 ± 4.12** | N/A | — |
-| `ecgiddb` | `cross_session` | `cnn_transformer` | 138,873 | 76.20 ± 1.55 | 5.72 ± 0.33 | 59.47 ± 5.64 | N/A | 0.0789 |
-| `ecgiddb` | `open_set` | `cnn_only` | 101,470 | 73.95 ± 5.79 | 5.79 ± 1.07 | 57.99 ± 14.39 | **25.97 ± 4.46** | 0.5267 |
-| `ecgiddb` | `open_set` | `cnn_param_matched` | 136,526 | **76.60 ± 9.51** | **5.64 ± 1.86** | **64.09 ± 19.30** | 27.22 ± 7.66 | — |
-| `ecgiddb` | `open_set` | `cnn_transformer` | 137,183 | **76.60 ± 2.90** | 6.33 ± 2.79 | 60.02 ± 7.57 | 28.57 ± 11.20 | 0.9994 |
-| `ptbdb` | `cross_session` | `cnn_only` | 98,350 | 91.03 ± 2.20 | 3.00 ± 0.75 | 84.39 ± 3.83 | N/A | 0.5003 |
-| `ptbdb` | `cross_session` | `cnn_param_matched` | 133,406 | **92.16 ± 4.23** | 2.96 ± 0.94 | **86.64 ± 6.89** | N/A | — |
-| `ptbdb` | `cross_session` | `cnn_transformer` | 134,063 | 90.93 ± 2.22 | **2.50 ± 0.14** | 84.29 ± 3.91 | N/A | 0.6057 |
+| Dataset | Protocol | Model | Seeds | Params | Rank-1 (%) Mean ± SD | Verif EER (%) Mean ± SD | Multi-Day R1 (%) | Open-Set EER (%) | Scope / $p$ vs `cnn_param_matched` |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `ecgiddb` | `cross_session` | `transformer_only` | 5 | 46,617 | 56.29 ± 5.69 | 11.28 ± 2.34 | 37.17 ± 8.91 | N/A | Exploratory ($p=0.0005 / 0.0062$) |
+| `ecgiddb` | `cross_session` | `cnn_lstm` | 5 | 136,568 | 73.20 ± 1.09 | 6.72 ± 0.93 | 49.96 ± 0.95 | N/A | Exploratory ($p=0.0007 / 0.0034$) |
+| `ecgiddb` | `cross_session` | `cnn_only` | 5 | 103,160 | 77.58 ± 3.62 | 5.41 ± 0.49 | 61.06 ± 7.03 | N/A | Exploratory ($p=0.1215 / 0.1403$) |
+| `ecgiddb` | `cross_session` | **`cnn_param_matched`** | 5 | 138,216 | **80.43 ± 2.10** | **4.83 ± 0.76** | **66.21 ± 5.94** | N/A | Reference |
+| `ecgiddb` | `cross_session` | `cnn_transformer` | 5 | 138,873 | 75.34 ± 2.06 | 5.80 ± 0.48 | 57.70 ± 4.68 | N/A | Primary ($p_{\text{holm}}=0.0332 / 0.0105$) |
+| `ecgiddb` | `open_set` | `cnn_only` | 15 (5×3) | 100,820 | 78.94 ± 5.01 | 6.03 ± 1.20 | 65.60 ± 11.62 | 27.05 ± 4.22 | Exploratory |
+| `ecgiddb` | `open_set` | `cnn_param_matched` | 15 (5×3) | 135,876 | **80.41 ± 4.22** | **5.28 ± 0.74** | **67.39 ± 11.39** | **25.76 ± 4.35** | Reference |
+| `ecgiddb` | `open_set` | `cnn_transformer` | 15 (5×3) | 136,533 | 77.10 ± 6.33 | 6.39 ± 1.74 | 63.88 ± 14.18 | 26.61 ± 5.71 | Exploratory |
+| `ptbdb` | `cross_session` | `cnn_only` | 5 | 98,350 | 90.02 ± 3.14 | 3.13 ± 0.58 | 82.70 ± 5.37 | N/A | Exploratory ($p=0.2614 / 0.3920$) |
+| `ptbdb` | `cross_session` | `cnn_param_matched` | 5 | 133,406 | **91.92 ± 3.02** | 3.77 ± 1.51 | **86.14 ± 4.92** | N/A | Reference |
+| `ptbdb` | `cross_session` | `cnn_transformer` | 5 | 134,063 | 89.93 ± 2.22 | **2.60 ± 0.26** | 82.58 ± 3.84 | N/A | Exploratory ($p=0.1815 / 0.1646$) |
 
-### 2. Quantified Continuous Authentication (`results/tables/continuous_auth_benchmark.md`, $N = 88$ Subjects)
+### 2. Quantified Continuous Authentication (`results/tables/continuous_auth_benchmark.md`, $n = 41$ Multi-Visit Subjects, 3 Seeds, `rec_1` Threshold Calibration $\to$ `rec_2+` Evaluation)
 
-| EMA $\alpha$ | Threshold | Genuine Auth (%) | Genuine False Lock (%) | Intruder Lock Rate (%) | Time-to-Flag (s) | Time-to-Lock (s) | Post-Takeover Accept (%) |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 0.20 | 0.321 | 95.23 ± 20.96 | 4.55 ± 20.95 | 84.09 | 6.34 ± 3.02 (p95=10.50) | 7.61 ± 3.67 (p95=12.35) | 35.80 |
-| **0.35** | 0.321 | 95.00 ± 21.06 | 4.77 ± 21.01 | 86.36 | 4.41 ± 2.25 (p95=7.00) | 5.32 ± 2.98 (p95=10.50) | 27.10 |
-| 0.50 | 0.321 | 94.77 ± 21.09 | 4.85 ± 21.08 | **87.50** | 3.74 ± 2.23 (p95=6.00) | 4.31 ± 2.55 (p95=7.00) | 23.41 |
+| EMA $\alpha$ | `rec_1` Threshold | Subjects | Genuine Auth (%) | False Lock (%) | Intruder Lock Rate (%) | Time-to-Flag (s) | Time-to-Lock (s) | Post-Takeover Accept (%) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 0.20 | 0.339 | `n=41` | **96.23 ± 0.71** | **3.26 ± 0.70** | 84.55 ± 1.41 | 6.62 ± 0.38 | 7.63 ± 0.26 | 35.97 ± 1.88 |
+| **0.35** | 0.339 | `n=41` | 95.93 ± 0.77 | 3.54 ± 0.87 | 84.55 ± 1.41 | 4.77 ± 0.26 | 5.16 ± 0.17 | 27.02 ± 2.30 |
+| 0.50 | 0.339 | `n=41` | 95.49 ± 0.47 | 3.71 ± 0.85 | **86.99 ± 3.73** | **4.04 ± 0.21** | **4.36 ± 0.19** | **23.72 ± 1.86** |
 
 ### Reproduce All Multi-Seed Benchmarks & Tables on CPU
 ```powershell
