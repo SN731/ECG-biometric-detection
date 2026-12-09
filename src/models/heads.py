@@ -53,9 +53,9 @@ class BeatConvEncoder(nn.Module):
     def forward(self, beats: torch.Tensor) -> torch.Tensor:
         """Encode flattened beats `(M, L)` into feature vectors `(M, out_dim)`."""
         x = beats.unsqueeze(1)  # (M, 1, L)
-        h = self.conv(x)        # (M, C, L')
+        h = self.conv(x)  # (M, C, L')
         h = self.pool(h).squeeze(-1)  # (M, C)
-        return self.proj(h)     # (M, out_dim)
+        return self.proj(h)  # (M, out_dim)
 
 
 class SinusoidalPositionalEncoding(nn.Module):
@@ -91,7 +91,7 @@ class AttentionPooling(nn.Module):
 
     def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         weights = torch.softmax(self.score(x).squeeze(-1), dim=1)  # (B, N)
-        pooled = torch.sum(x * weights.unsqueeze(-1), dim=1)       # (B, D)
+        pooled = torch.sum(x * weights.unsqueeze(-1), dim=1)  # (B, D)
         return pooled, weights
 
 

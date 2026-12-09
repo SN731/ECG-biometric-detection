@@ -213,7 +213,9 @@ class ContinuousAuthenticator:
     ) -> Dict[str, Any]:
         """Concatenate genuine ECG followed by intruder ECG and measure detection latency."""
         switch_sec = float(len(genuine_signal) / orig_fs)
-        combined = np.concatenate([np.asarray(genuine_signal, dtype=np.float32), np.asarray(intruder_signal, dtype=np.float32)])
+        combined = np.concatenate(
+            [np.asarray(genuine_signal, dtype=np.float32), np.asarray(intruder_signal, dtype=np.float32)]
+        )
         res = self.evaluate_stream(combined, orig_fs=orig_fs, window_sec=window_sec, step_sec=step_sec)
 
         post_switch = [d for d in res["timeline"] if d.time_sec > switch_sec]
@@ -221,10 +223,6 @@ class ContinuousAuthenticator:
         first_locked = next((d for d in post_switch if d.state == "Locked"), None)
 
         res["switch_sec"] = round(switch_sec, 2)
-        res["time_to_flag_sec"] = (
-            round(first_non_auth.time_sec - switch_sec, 2) if first_non_auth else None
-        )
-        res["time_to_lock_sec"] = (
-            round(first_locked.time_sec - switch_sec, 2) if first_locked else None
-        )
+        res["time_to_flag_sec"] = round(first_non_auth.time_sec - switch_sec, 2) if first_non_auth else None
+        res["time_to_lock_sec"] = round(first_locked.time_sec - switch_sec, 2) if first_locked else None
         return res

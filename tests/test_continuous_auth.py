@@ -14,8 +14,8 @@ def _synthetic_stream(duration_sec: float = 12.0, fs: float = 250.0, bpm: float 
     rr = 60.0 / bpm
     sig = np.zeros_like(t, dtype=np.float32)
     for rt in np.arange(0.6, duration_sec - 0.6, rr):
-        sig += 1.3 * np.exp(-((t - rt) / 0.012) ** 2)
-        sig += 0.25 * np.exp(-((t - (rt + 0.22)) / 0.04) ** 2)
+        sig += 1.3 * np.exp(-(((t - rt) / 0.012) ** 2))
+        sig += 0.25 * np.exp(-(((t - (rt + 0.22)) / 0.04) ** 2))
     return sig.astype(np.float32)
 
 

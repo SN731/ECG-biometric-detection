@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -117,14 +116,18 @@ def main() -> None:
 
     ckpts = discover_checkpoints()
     if not ckpts:
-        st.error("No model checkpoints found (`assets/demo_checkpoint.pt` or `results/checkpoints/*/best_checkpoint.pt`). Run training first.")
+        st.error(
+            "No model checkpoints found (`assets/demo_checkpoint.pt` or `results/checkpoints/*/best_checkpoint.pt`). Run training first."
+        )
         return
 
     with st.sidebar:
         st.header("System Controls")
         ckpt_choice = st.selectbox("Model Checkpoint", ckpts, format_func=lambda p: str(p))
         default_thr = load_eer_threshold_from_runs()
-        threshold = st.slider("Verification Threshold (from Val/EER)", 0.0, 0.99, float(round(default_thr, 2)), 0.01)
+        threshold = st.slider(
+            "Verification Threshold (from Val/EER)", 0.0, 0.99, float(round(default_thr, 2)), 0.01
+        )
         uncertain_margin = st.slider("Uncertain Band Margin", 0.02, 0.25, 0.08, 0.01)
         ema_alpha = st.slider("EMA Smoothing Alpha", 0.10, 0.90, 0.35, 0.05)
         window_sec = st.slider("Sliding Window (sec)", 4.0, 12.0, 6.0, 1.0)
@@ -165,7 +168,9 @@ def main() -> None:
         enroll_sig = demo_data["enroll_signal"]
         enroll_fs = demo_data["fs"]
         enroll_name = demo_data["genuine_subject"]
-        st.info(f"Demo Mode: Enrolling **{enroll_name}** from bundled Session 1 ECG ({len(enroll_sig)/enroll_fs:.1f} s @ {enroll_fs:.0f} Hz).")
+        st.info(
+            f"Demo Mode: Enrolling **{enroll_name}** from bundled Session 1 ECG ({len(enroll_sig)/enroll_fs:.1f} s @ {enroll_fs:.0f} Hz)."
+        )
     else:
         up_enr = st.file_uploader("Upload Enrollment ECG CSV", type=["csv"], key="enroll_csv")
         csv_fs = st.number_input("CSV Sampling Rate (Hz)", min_value=50.0, max_value=2000.0, value=250.0)
@@ -219,7 +224,9 @@ def main() -> None:
             st.info("Upload a probe CSV file to start continuous authentication.")
             return
         probe_sig, _ = read_uploaded_csv(up_probe)
-        stream_res = auth.evaluate_stream(probe_sig, orig_fs=enroll_fs, window_sec=window_sec, step_sec=step_sec)
+        stream_res = auth.evaluate_stream(
+            probe_sig, orig_fs=enroll_fs, window_sec=window_sec, step_sec=step_sec
+        )
         stream_res["switch_sec"] = None
 
     timeline = stream_res["timeline"]
@@ -259,10 +266,14 @@ def main() -> None:
         t_axis = np.arange(max_pts) / auth.target_fs
 
         fig_sig, ax_sig = plt.subplots(figsize=(8, 3))
-        ax_sig.plot(t_axis, raw_resamp[:max_pts] - np.mean(raw_resamp[:max_pts]), alpha=0.45, label="Raw (centered)")
+        ax_sig.plot(
+            t_axis, raw_resamp[:max_pts] - np.mean(raw_resamp[:max_pts]), alpha=0.45, label="Raw (centered)"
+        )
         ax_sig.plot(t_axis, filt[:max_pts], linewidth=1.2, label="Filtered (0.5-40 Hz)")
         vis_peaks = peaks[peaks < max_pts]
-        ax_sig.scatter(vis_peaks / auth.target_fs, filt[vis_peaks], color="red", s=22, zorder=4, label="R-peaks")
+        ax_sig.scatter(
+            vis_peaks / auth.target_fs, filt[vis_peaks], color="red", s=22, zorder=4, label="R-peaks"
+        )
         ax_sig.set_title("ECG Signal Preprocessing & R-Peak Detection (First 12s)")
         ax_sig.set_xlabel("Time (s)")
         ax_sig.set_ylabel("Amplitude")
@@ -288,12 +299,33 @@ def main() -> None:
 
     # Plot 2: Live Trust-Score Timeline
     fig_ts, ax_ts = plt.subplots(figsize=(10, 3.2))
-    ax_ts.plot(df_log["time_sec"], df_log["raw_similarity"], alpha=0.45, linestyle=":", marker=".", label="Raw Cosine Similarity")
-    ax_ts.plot(df_log["time_sec"], df_log["trust_score"], linewidth=2.2, marker="o", color="#1f77b4", label="EMA Trust Score")
+    ax_ts.plot(
+        df_log["time_sec"],
+        df_log["raw_similarity"],
+        alpha=0.45,
+        linestyle=":",
+        marker=".",
+        label="Raw Cosine Similarity",
+    )
+    ax_ts.plot(
+        df_log["time_sec"],
+        df_log["trust_score"],
+        linewidth=2.2,
+        marker="o",
+        color="#1f77b4",
+        label="EMA Trust Score",
+    )
     ax_ts.axhline(threshold, color="green", linestyle="--", label=f"Accept Threshold ({threshold:.2f})")
-    ax_ts.axhline(threshold - uncertain_margin, color="red", linestyle="--", label=f"Lock Threshold ({threshold - uncertain_margin:.2f})")
+    ax_ts.axhline(
+        threshold - uncertain_margin,
+        color="red",
+        linestyle="--",
+        label=f"Lock Threshold ({threshold - uncertain_margin:.2f})",
+    )
     if stream_res.get("switch_sec") is not None:
-        ax_ts.axvline(stream_res["switch_sec"], color="orange", linewidth=2, linestyle="-.", label="Intruder Takeover")
+        ax_ts.axvline(
+            stream_res["switch_sec"], color="orange", linewidth=2, linestyle="-.", label="Intruder Takeover"
+        )
     ax_ts.set_ylim(-0.3, 1.05)
     ax_ts.set_title("Continuous Authentication Trust-Score Timeline")
     ax_ts.set_xlabel("Stream Time (s)")

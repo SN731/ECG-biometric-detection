@@ -14,7 +14,7 @@ import re
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import numpy as np
 import wfdb
@@ -227,12 +227,16 @@ def inspect_local_dataset(dataset_dir: Path, name: str) -> Dict[str, object]:
     print(f"  Recordings                : {stats['recordings']}")
     print(f"  Subjects with >=2 recs    : {stats['multi_recording_subjects']}")
     print(f"  Subjects with >=2 dates   : {stats['multi_date_subjects']}")
-    print(f"  Recordings / subject      : min={stats['recordings_per_subject_min']}, "
-          f"median={stats['recordings_per_subject_median']:.1f}, max={stats['recordings_per_subject_max']}")
+    print(
+        f"  Recordings / subject      : min={stats['recordings_per_subject_min']}, "
+        f"median={stats['recordings_per_subject_median']:.1f}, max={stats['recordings_per_subject_max']}"
+    )
     print(f"  Sampling rate(s) (Hz)     : {stats['sampling_rates_hz']}")
     print(f"  Channels per record       : {stats['signal_channels']}")
-    print(f"  Recording duration (sec)  : min={stats['duration_sec_min']:.1f}, "
-          f"mean={stats['duration_sec_mean']:.1f}, max={stats['duration_sec_max']:.1f}")
+    print(
+        f"  Recording duration (sec)  : min={stats['duration_sec_min']:.1f}, "
+        f"mean={stats['duration_sec_mean']:.1f}, max={stats['duration_sec_max']:.1f}"
+    )
     print(f"  Total recorded duration   : {stats['total_duration_min']:.2f} minutes\n")
     return stats
 

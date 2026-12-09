@@ -110,6 +110,6 @@ class CNNTransformerClassifier(nn.Module):
         return {
             "logits": logits,
             "embedding": emb,
-            "attn_weights": last_attn,   # (B, nhead, N, N)
+            "attn_weights": last_attn,  # (B, nhead, N, N)
             "beat_weights": beat_weights,  # (B, N)
         }

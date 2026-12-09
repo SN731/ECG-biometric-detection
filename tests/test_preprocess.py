@@ -7,7 +7,9 @@ import numpy as np
 from src.preprocess import detect_r_peaks, preprocess_recording, segment_and_filter_beats
 
 
-def _make_synthetic_ecg(duration_sec: float = 10.0, fs: float = 500.0, bpm: float = 72.0) -> tuple[np.ndarray, np.ndarray]:
+def _make_synthetic_ecg(
+    duration_sec: float = 10.0, fs: float = 500.0, bpm: float = 72.0
+) -> tuple[np.ndarray, np.ndarray]:
     """Synthesize a clean multi-beat P-QRS-T ECG signal with known R-peak locations."""
     t = np.arange(0, int(duration_sec * fs)) / fs
     rr = 60.0 / bpm
@@ -16,11 +18,11 @@ def _make_synthetic_ecg(duration_sec: float = 10.0, fs: float = 500.0, bpm: floa
 
     for rt in r_times:
         # P wave, Q dip, sharp R peak, S dip, T wave
-        sig += 0.15 * np.exp(-((t - (rt - 0.16)) / 0.025) ** 2)
-        sig -= 0.12 * np.exp(-((t - (rt - 0.03)) / 0.010) ** 2)
-        sig += 1.40 * np.exp(-((t - rt) / 0.012) ** 2)
-        sig -= 0.25 * np.exp(-((t - (rt + 0.03)) / 0.012) ** 2)
-        sig += 0.30 * np.exp(-((t - (rt + 0.24)) / 0.045) ** 2)
+        sig += 0.15 * np.exp(-(((t - (rt - 0.16)) / 0.025) ** 2))
+        sig -= 0.12 * np.exp(-(((t - (rt - 0.03)) / 0.010) ** 2))
+        sig += 1.40 * np.exp(-(((t - rt) / 0.012) ** 2))
+        sig -= 0.25 * np.exp(-(((t - (rt + 0.03)) / 0.012) ** 2))
+        sig += 0.30 * np.exp(-(((t - (rt + 0.24)) / 0.045) ** 2))
 
     # Add realistic baseline wander (0.25 Hz) + mild Gaussian noise
     sig += 0.25 * np.sin(2.0 * np.pi * 0.25 * t).astype(np.float32)

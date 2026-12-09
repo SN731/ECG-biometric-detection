@@ -86,7 +86,7 @@ def detect_r_peaks(
 
     # 2. Derivative & 3. Squaring
     diff = np.diff(qrs, prepend=qrs[0])
-    squared = diff ** 2
+    squared = diff**2
 
     # 4. Moving-window integration (~150 ms)
     win_len = max(1, int(round(0.150 * fs)))
